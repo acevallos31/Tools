@@ -359,7 +359,7 @@ install_release() {
 
     echo "===== VALIDATE INSTALLED SERVICES ====="
 
-    systemd-analyze verify \
+    systemd-analyze --generators=yes verify \
         "$SYSTEMD/pbs-storage-watchdog.service" \
         "$SYSTEMD/pbs-smart-queue.service" \
         "$SYSTEMD/pbs-alert-ingress.service" \

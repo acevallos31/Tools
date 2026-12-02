@@ -28,3 +28,9 @@ No se desconecto fisicamente el SSD ni se detuvo PBS para las pruebas simuladas.
 ## Revision integral del instalador
 
 Laboratorio local con rutas temporales, Docker y systemctl simulados, SQLite de prueba y fallo inyectado en systemd-analyze. Resultados: precheck PASS; instalacion PASS; reinstalacion sin cambios PASS; rollback normal PASS; fallo inducido con retorno no cero y restauracion de componentes/timers PASS; rechazo de rollback con JSON pendiente y conservacion del archivo PASS; rollback tras retirar el evento sintetico PASS. El laboratorio no prueba systemd real, corte electrico, SIGKILL ni I/O fisico. Los tres archivos modificados se cotejaron por Git blob SHA con el commit 704cfb3. No se desplego aun en la Raspberry Pi.
+
+## Despliegue real - 2026-12-02 (UTC-06:00)
+
+Primer intento 14:20:47: systemd-analyze verify no encontro mnt-pbs.mount, una unidad generada desde fstab. El instalador retorno 1 y restauro versiones anteriores y protecciones, preservando SQLite. Se confirmo PBS healthy y cuatro servicios/timers anteriores activos. La unidad mount real estaba loaded/active en /run/systemd/generator/mnt-pbs.mount.
+
+Correccion: systemd-analyze --generators=yes verify. No se retiro la dependencia de montaje. Segundo intento 14:21:34: exit 0, duracion 2.464 s. Los cinco servicios/timers de proteccion activos, tres timers programados, almacenamiento HEALTHY, SQLite 0 pendientes y 0 entregas registradas, PBS running/healthy y restart=no, journal de despliegue ausente. El instalador local tiene SHA256 7ddf2b92ee5548595e6e4a41a5199ea7a7c9fdaae683a7668dd59b3350b16239. La entrega de un nuevo correo por los servicios ya desplegados no se ha comprobado aun. La variante publica de storage-check externaliza los identificadores y no fue la utilizada en el host. Sigue siendo RC1; no se declara causa raiz de la desconexion ni integridad de todos los backups.

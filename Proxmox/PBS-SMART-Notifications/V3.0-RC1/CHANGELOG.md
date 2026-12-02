@@ -16,3 +16,5 @@
 - SMART se pausa brevemente durante el reemplazo de componentes y se vuelve a iniciar. PBS no se reinicia deliberadamente.
 - Watchdog registra hasta cuatro eventos por ejecucion, evita doble proteccion en reconciliacion y dispone de 600 segundos de timeout.
 - Instalacion, reinstalacion, rollback, fallo de validacion inducido y rechazo con pendientes aprobados en laboratorio simulado. Validacion de systemd real pendiente.
+
+- Despliegue real aprobado tras corregir la validacion systemd con --generators=yes. Rollback automatico confirmado en el primer intento; segundo intento exitoso. Se conserva la denominacion RC1.

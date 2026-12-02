@@ -1,6 +1,6 @@
 # PBS SMART Alerts and Storage Protection - V3.0-RC1
 
-**Candidata RC1: pruebas integrales simuladas del instalador aprobadas; despliegue controlado en el host original pendiente. No es una version estable.**
+**Candidata RC1: pruebas integrales simuladas del instalador aprobadas; despliegue controlado en el host original completado el 2026-12-02. No es una version estable.**
 
 Sistema externo para PBS Docker ARM64 en Raspberry Pi, sobre Debian 12/systemd. No modifica el codigo, la imagen ni el datastore de Proxmox Backup Server. Requiere la instalacion anterior funcional (PBS Guard, contenedor `pbs`, politicas de montaje y restart `no`, handler SMART, base SQLite y configuracion SMTP). No es un instalador de PBS desde cero.
 
@@ -43,3 +43,10 @@ Los modos `--install` y `--rollback [backup-directory]` superaron pruebas con se
 ## Evidencia y limites
 
 Consultar `evidence/2026-12-02-validation.md` y `CHANGELOG.md`. El historial de deduplicacion dura 90 dias. La entrega SMTP es al menos una vez, no exactamente una vez; un fallo despues de DATA aceptado y antes del commit SQLite puede ocasionar duplicados. Los limites y fallos del NVMe fisico impiden prometer persistencia ilimitada. Las pruebas de almacenamiento, Docker y apagones son simuladas; la recepcion del SMTP alternativo fue confirmada con un correo real de prueba. No se ha verificado aun la integridad de todos los snapshots ni la causa raiz de la desconexion del almacenamiento.
+
+
+## Despliegue real - 2026-12-02 (UTC-06:00)
+
+Primer intento 14:20:47: systemd-analyze verify no encontro mnt-pbs.mount, una unidad generada desde fstab. El instalador retorno 1 y restauro versiones anteriores y protecciones, preservando SQLite. Se confirmo PBS healthy y cuatro servicios/timers anteriores activos. La unidad mount real estaba loaded/active en /run/systemd/generator/mnt-pbs.mount.
+
+Correccion: systemd-analyze --generators=yes verify. No se retiro la dependencia de montaje. Segundo intento 14:21:34: exit 0, duracion 2.464 s. Los cinco servicios/timers de proteccion activos, tres timers programados, almacenamiento HEALTHY, SQLite 0 pendientes y 0 entregas registradas, PBS running/healthy y restart=no, journal de despliegue ausente. El instalador local tiene SHA256 7ddf2b92ee5548595e6e4a41a5199ea7a7c9fdaae683a7668dd59b3350b16239. La entrega de un nuevo correo por los servicios ya desplegados no se ha comprobado aun. La variante publica de storage-check externaliza los identificadores y no fue la utilizada en el host. Sigue siendo RC1; no se declara causa raiz de la desconexion ni integridad de todos los backups.
