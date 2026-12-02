@@ -1,0 +1,77 @@
+#!/bin/bash
+set -euo pipefail
+
+CONFIG="/etc/pbs-smart-alerts/storage.conf"
+
+if [ ! -f "$CONFIG" ] || [ -L "$CONFIG" ] ||
+   [ "$(stat -c '%u:%a' "$CONFIG")" != "0:600" ]; then
+    echo "STORAGE ERROR: Missing or unsafe storage configuration" >&2
+    exit 1
+fi
+
+mapfile -t SETTINGS < "$CONFIG"
+
+if [ "${#SETTINGS[@]}" -ne 2 ] ||
+   [[ "${SETTINGS[0]}" != UUID=* ]] ||
+   [[ "${SETTINGS[1]}" != DEVICE=/dev/disk/by-id/* ]]; then
+    echo "STORAGE ERROR: Invalid storage configuration" >&2
+    exit 1
+fi
+
+UUID="${SETTINGS[0]#UUID=}"
+DEVICE="${SETTINGS[1]#DEVICE=}"
+
+if ! [[ "$UUID" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]; then
+    echo "STORAGE ERROR: Invalid filesystem UUID" >&2
+    exit 1
+fi
+
+MOUNT="/mnt/pbs"
+DATASTORE="/mnt/pbs/datastore/datastore/.chunks"
+
+fail() {
+    echo "STORAGE ERROR: $1" >&2
+    exit 1
+}
+
+CURRENT_UUID=$(timeout -k 2 5 findmnt \
+    -n -M "$MOUNT" -o UUID) \
+    || fail "Mount unavailable"
+
+[ "$CURRENT_UUID" = "$UUID" ] \
+    || fail "Unexpected filesystem UUID"
+
+[ -b "$DEVICE" ] \
+    || fail "Block device unavailable"
+
+OPTIONS=$(timeout -k 2 5 findmnt \
+    -n -M "$MOUNT" -o OPTIONS) \
+    || fail "Mount options unavailable"
+
+case ",$OPTIONS," in
+    *,ro,*)
+        fail "Filesystem is read-only"
+        ;;
+    *,rw,*)
+        ;;
+    *)
+        fail "Unknown filesystem access mode"
+        ;;
+esac
+
+timeout -k 2 5 test -d "$DATASTORE" \
+    || fail "Datastore unavailable"
+
+timeout -k 2 5 stat -c '%F' "$DATASTORE" \
+    >/dev/null 2>&1 \
+    || fail "Datastore metadata inaccessible"
+
+FINAL_UUID=$(timeout -k 2 5 findmnt \
+    -n -M "$MOUNT" -o UUID) \
+    || fail "Mount disappeared during check"
+
+[ "$FINAL_UUID" = "$UUID" ] \
+    || fail "Filesystem changed during check"
+
+echo "STORAGE HEALTHY"
+exit 0

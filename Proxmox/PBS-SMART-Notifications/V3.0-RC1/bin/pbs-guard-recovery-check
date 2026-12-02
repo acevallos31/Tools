@@ -1,0 +1,48 @@
+#!/bin/bash
+set -euo pipefail
+
+STATE="/var/lib/pbs-storage-watchdog"
+MARKER="$STATE/recovery.in-progress"
+AUTH="/run/pbs-recovery-authorized"
+
+if [ -e "$STATE/critical.lock" ]; then
+    echo "ERROR: Critical storage lock active"
+    exit 1
+fi
+
+if [ ! -e "$MARKER" ]; then
+    exit 0
+fi
+
+if [ ! -f "$AUTH" ] || [ -L "$AUTH" ]; then
+    echo "ERROR: Interrupted PBS recovery"
+    exit 1
+fi
+
+if [ "$(stat -c '%u:%a' "$AUTH")" != "0:600" ]; then
+    echo "ERROR: Invalid recovery authorization"
+    exit 1
+fi
+
+read -r PID < "$AUTH"
+
+if ! [[ "$PID" =~ ^[0-9]+$ ]]; then
+    exit 1
+fi
+
+if ! kill -0 "$PID" 2>/dev/null; then
+    echo "ERROR: Recovery process no longer active"
+    exit 1
+fi
+
+if ! cmp -s /dev/null "$AUTH"; then
+    if ! tr '\0' '\n' < "/proc/$PID/cmdline" \
+        | grep -Fxq \
+        "/opt/pbs/smart-alerts/pbs-watchdog-recover"
+    then
+        echo "ERROR: Unauthorized recovery process"
+        exit 1
+    fi
+fi
+
+echo "Authorized manual recovery"

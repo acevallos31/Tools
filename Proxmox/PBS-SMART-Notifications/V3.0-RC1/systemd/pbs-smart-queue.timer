@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry persistent PBS notifications
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=60s
+AccuracySec=10s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Process persistent PBS alert sources
+
+[Timer]
+OnBootSec=60s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

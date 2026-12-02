@@ -1,0 +1,11 @@
+[Unit]
+Description=Protected PBS storage watchdog
+After=local-fs.target docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/pbs/smart-alerts/pbs-watchdog-engine --run
+TimeoutStartSec=600
+UMask=0077
+NoNewPrivileges=true

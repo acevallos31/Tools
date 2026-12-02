@@ -1,0 +1,19 @@
+[Unit]
+Description=Deliver durable PBS and SMART notifications
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=PBS_SMART_SMTP_FALLBACK=/opt/pbs/smart-alerts/pbs-smtp-fallback
+ExecStart=/opt/pbs/smart-alerts/pbs-smart-queue run
+TimeoutStartSec=240
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/spool/pbs-smart-mail
+
+[Install]
+WantedBy=multi-user.target
