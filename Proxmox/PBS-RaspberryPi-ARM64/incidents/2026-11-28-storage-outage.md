@@ -46,3 +46,9 @@ Evidencia local de este incidente: /var/backups/pbs-storage-incidents/20261202-1
 - La verificacion de snapshots, los respaldos omitidos y la causa raiz de la perdida del montaje siguen pendientes.
 
 No se declara causa raiz confirmada ni incidente cerrado. Este cambio es exclusivamente documental.
+
+## Despliegue de protecciones V3.0-RC1 (2 dic)
+
+- 14:20:47: primer despliegue falla al validar una unidad mount generada por systemd. Rollback automatico restaura componentes, SQLite activa y protecciones. PBS sigue healthy.
+- 14:21:34: segundo despliegue con systemd-analyze --generators=yes verify finaliza correctamente (exit 0, 2.464 s). Mount loaded/active, SSD rw, cinco servicios/timers de proteccion activos, tres timers programados, cola vacia, journal ausente, PBS healthy y restart=no.
+- Codigo y evidencia: PR #8. La recepcion de una alerta nueva tras el despliegue sigue pendiente. La causa raiz USB/SSD, integridad de snapshots y respaldos omitidos siguen abiertos; el despliegue de protecciones no equivale al cierre del incidente de almacenamiento.
