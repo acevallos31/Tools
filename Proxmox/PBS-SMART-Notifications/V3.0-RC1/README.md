@@ -1,6 +1,6 @@
 # PBS SMART Alerts and Storage Protection - V3.0-RC1
 
-**Candidata de desarrollo. No instalar en produccion hasta aprobar el instalador y rollback.**
+**Candidata RC1: pruebas integrales simuladas del instalador aprobadas; despliegue controlado en el host original pendiente. No es una version estable.**
 
 Sistema externo para PBS Docker ARM64 en Raspberry Pi, sobre Debian 12/systemd. No modifica el codigo, la imagen ni el datastore de Proxmox Backup Server. Requiere la instalacion anterior funcional (PBS Guard, contenedor `pbs`, politicas de montaje y restart `no`, handler SMART, base SQLite y configuracion SMTP). No es un instalador de PBS desde cero.
 
@@ -14,7 +14,7 @@ Sistema externo para PBS Docker ARM64 en Raspberry Pi, sobre Debian 12/systemd. 
 
 ## Configuracion local (no publicar)
 
-La unica adaptacion funcional respecto del paquete validado en la Raspberry Pi es la lectura del UUID y dispositivo desde `/etc/pbs-smart-alerts/storage.conf`, en lugar de incluirlos en el codigo. La adaptacion publica requiere precheck en el host. El archivo tiene exactamente dos lineas, en el orden del ejemplo, propietario root y modo 0600. No se ejecuta como codigo shell.
+La adaptacion de privacidad respecto del paquete local es la lectura del UUID y dispositivo desde `/etc/pbs-smart-alerts/storage.conf`, en lugar de incluirlos en el codigo. La adaptacion publica requiere precheck en el host. El archivo tiene exactamente dos lineas, en el orden del ejemplo, propietario root y modo 0600. No se ejecuta como codigo shell.
 
 ```sh
 sudo install -d -m 700 /etc/pbs-smart-alerts
@@ -38,7 +38,7 @@ El modo check presupone una instalacion anterior operativa. No ejecuta el despli
 
 ## Despliegue y rollback
 
-Los modos `--install` y `--rollback [backup-directory]` se incluyen para revision, pero no estan autorizados para produccion en esta candidata. No ejecutar hasta resolver los bloqueadores de `docs/deployment-review.md`. La cola SQLite viva y los eventos persistentes no se restauran desde una copia antigua. El paquete original local sigue intacto.
+Los modos `--install` y `--rollback [backup-directory]` superaron pruebas con servicios simulados. En el host original, ejecutar solo durante una ventana controlada, sin trabajos PBS activos, con acceso administrativo y comprobaciones de salud. El despliegue real y la variante publica de storage-check requieren precheck local. Consultar `docs/deployment-review.md` para las limitaciones de recuperacion. La cola SQLite viva y los eventos persistentes no se restauran desde una copia antigua. El paquete original local sigue intacto.
 
 ## Evidencia y limites
 

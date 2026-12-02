@@ -24,3 +24,7 @@ SHA256 del archivo original exportado: `150c2c4fada77ea82fe0028b31f382f27a937791
 La copia publica conserva el codigo de los componentes salvo la externalizacion de los identificadores en Storage Check. El manifiesto publico se ha regenerado. La instalacion y rollback del instalador no se han ejecutado en produccion. En la ultima salida del operador, PBS estaba running/healthy, restart policy no, montaje rw,noatime, cola 0 pendientes y servicios anteriores activos.
 
 No se desconecto fisicamente el SSD ni se detuvo PBS para las pruebas simuladas. La causa raiz del incidente sigue sin confirmar.
+
+## Revision integral del instalador
+
+Laboratorio local con rutas temporales, Docker y systemctl simulados, SQLite de prueba y fallo inyectado en systemd-analyze. Resultados: precheck PASS; instalacion PASS; reinstalacion sin cambios PASS; rollback normal PASS; fallo inducido con retorno no cero y restauracion de componentes/timers PASS; rechazo de rollback con JSON pendiente y conservacion del archivo PASS; rollback tras retirar el evento sintetico PASS. El laboratorio no prueba systemd real, corte electrico, SIGKILL ni I/O fisico. Los tres archivos modificados se cotejaron por Git blob SHA con el commit 704cfb3. No se desplego aun en la Raspberry Pi.

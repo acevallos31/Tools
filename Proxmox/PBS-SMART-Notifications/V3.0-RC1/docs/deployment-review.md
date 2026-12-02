@@ -12,3 +12,11 @@ El paquete exportado fue validado por SHA256, sintaxis y precheck en el host. La
 8. El manifiesto publico difiere del original porque se generalizo storage-check y se incluyo el instalador en la verificacion. Ejecutar precheck con la configuracion local antes de utilizar el paquete publico. No publicar archivos de configuracion privados, SQLite, spool ni credenciales.
 
 No fusionar como release estable ni instalar hasta resolver y verificar estos puntos. El desarrollo no cambia el codigo oficial de PBS. Los backups omitidos, integridad de snapshots y diagnostico USB/SSD son tareas operativas independientes.
+
+## Revision posterior: commit 704cfb3
+
+Se implementaron lock exclusivo de despliegue, journal persistente, precheck SQLite read-only, comprobacion de parada de timers y rollback automatico ante errores controlados. El rollback conserva la SQLite activa y se niega si hay eventos JSON o estado pendiente. Se pausa SMART durante el cambio de adaptador. El watchdog registra hasta cuatro eventos por ejecucion y evita repetir protect tras reconciliar un journal; timeout aumentado a 600 s. Estas correcciones resuelven parcialmente los puntos 1, 2, 5 y 7.
+
+Pruebas simuladas aprobadas: precheck, instalacion, reinstalacion, rollback, fallo inducido en systemd-analyze con recuperacion automatica de los archivos y timers previos, rechazo con un JSON pendiente y rollback posterior al vaciado de ese evento sintetico. No se uso systemd real ni se detuvo PBS.
+
+Limitaciones que permanecen: no se garantiza rollback automatico si existe bloqueo critico, eventos nuevos durante una interrupcion, fallo de escritura, SIGKILL o perdida de energia. Si la restauracion no puede completarse, se conserva el journal y se requiere revisar inmediatamente los timers y SMART; no borrar locks ni arrancar PBS directamente. No se implemento reconciliacion automatica de despliegue al boot. El tratamiento de mensajes malformados y los limites globales de eventos siguen siendo mejoras futuras. La comprobacion de salud real y la variante publica con configuracion externa deben validarse antes de declarar release estable. Las pruebas simuladas no equivalen a pruebas de almacenamiento fisico.

@@ -9,3 +9,10 @@
 - Servicios y timers separados, instalador de actualizacion con backup y rollback en revision.
 - Publicacion saneada: UUID y by-id se suministran mediante configuracion local. Manifiesto regenerado para los archivos publicados.
 - Pendiente: resolver hallazgos del instalador, validar despliegue/rollback real y revisar snapshots y causa raiz del incidente.
+
+### Revision del instalador - 2026-12-02
+
+- Lock exclusivo de despliegue, journal persistente, parada comprobada de timers, restauracion ante errores controlados, precheck SQLite read-only y rechazo de rollback con eventos persistentes pendientes.
+- SMART se pausa brevemente durante el reemplazo de componentes y se vuelve a iniciar. PBS no se reinicia deliberadamente.
+- Watchdog registra hasta cuatro eventos por ejecucion, evita doble proteccion en reconciliacion y dispone de 600 segundos de timeout.
+- Instalacion, reinstalacion, rollback, fallo de validacion inducido y rechazo con pendientes aprobados en laboratorio simulado. Validacion de systemd real pendiente.
