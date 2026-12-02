@@ -51,4 +51,8 @@ No se declara causa raiz confirmada ni incidente cerrado. Este cambio es exclusi
 
 - 14:20:47: primer despliegue falla al validar una unidad mount generada por systemd. Rollback automatico restaura componentes, SQLite activa y protecciones. PBS sigue healthy.
 - 14:21:34: segundo despliegue con systemd-analyze --generators=yes verify finaliza correctamente (exit 0, 2.464 s). Mount loaded/active, SSD rw, cinco servicios/timers de proteccion activos, tres timers programados, cola vacia, journal ausente, PBS healthy y restart=no.
-- Codigo y evidencia: PR #8. La recepcion de una alerta nueva tras el despliegue sigue pendiente. La causa raiz USB/SSD, integridad de snapshots y respaldos omitidos siguen abiertos; el despliegue de protecciones no equivale al cierre del incidente de almacenamiento.
+- Codigo y evidencia: PR #8. La recepcion de una alerta nueva tras el despliegue fue confirmada. La causa raiz USB/SSD, integridad de snapshots y respaldos omitidos siguen abiertos; el despliegue de protecciones no equivale al cierre del incidente de almacenamiento.
+
+## Validacion final del canal principal - 2026-12-02
+
+Prueba real de extremo a extremo en el host desplegado: registro persistente en Durable Inbox, transferencia a SQLite y envio por el canal principal PBS. El journal registra `delivery channel=pbs` a las 14:26:42 y `after_attempt=1` a las 14:26:44 (UTC-06:00). El operador confirmo recepcion en Gmail mediante captura del correo de prueba. Cola: pending=0, bytes=0, previously_failed=0, delivered_history=1. PBS running/healthy. No se indujo fallo de almacenamiento ni se detuvo PBS. La prueba del fallback SMTP anterior fue en staging; no se repitio con PBS detenido en produccion. Cierra la validacion funcional de la candidata V3.0-RC1, no la investigacion del incidente de almacenamiento. No se afirma validacion de cortes electricos, fallos fisicos ni integridad de todos los snapshots. No se publica la captura por contener datos personales.
