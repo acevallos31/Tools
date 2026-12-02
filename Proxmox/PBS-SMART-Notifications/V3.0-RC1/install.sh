@@ -1,5 +1,5 @@
 #!/bin/bash
-set -euo pipefail
+set -Eeuo pipefail
 umask 077
 
 RELEASE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -8,6 +8,11 @@ SYSTEMD="/etc/systemd/system"
 STATE="/var/lib/pbs-storage-watchdog"
 BACKUPS="/var/backups/pbs-smart-alerts/deployments"
 LOCK="/run/pbs-storage-watchdog.lock"
+DEPLOY_LOCK="/run/pbs-smart-alerts-deploy.lock"
+JOURNAL="$BACKUPS/in-progress"
+FILES_CHANGED=0
+DEPLOY_BACKUP=""
+OPERATION=install
 
 TIMERS=(
     pbs-storage-watchdog.timer
@@ -111,10 +116,12 @@ check_release() {
 
     python3 - <<'PY'
 import sqlite3
+from pathlib import Path
 
-path = "/var/spool/pbs-smart-mail/queue.sqlite3"
-
-with sqlite3.connect(path) as conn:
+path = Path("/var/spool/pbs-smart-mail/queue.sqlite3")
+if not path.is_file() or path.is_symlink():
+    raise SystemExit("Existing SQLite database required")
+with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as conn:
     assert conn.execute(
         "PRAGMA integrity_check"
     ).fetchall() == [("ok",)]
@@ -158,7 +165,13 @@ stop_timers() {
     local timer
 
     for timer in "${TIMERS[@]}"; do
-        systemctl stop "$timer" 2>/dev/null || true
+        if systemctl is-active --quiet "$timer"; then
+            systemctl stop "$timer"
+        fi
+        case "$(systemctl show "$timer" -p ActiveState --value)" in
+            inactive|failed) ;;
+            *) echo "Timer not stopped: $timer" >&2; return 1 ;;
+        esac
     done
 }
 
@@ -232,7 +245,13 @@ restore_files() {
     local backup="$1"
     local target
     local mode
+    local timer
 
+    for timer in "${TIMERS[@]}"; do
+        if ! grep -Fxq "$timer" "$backup/enabled" && systemctl is-enabled --quiet "$timer"; then
+            systemctl disable "$timer"
+        fi
+    done
     while IFS= read -r target; do
         if [ -f "$backup/files$target" ]; then
             mode=$(stat -c '%a' "$backup/files$target")
@@ -246,8 +265,6 @@ restore_files() {
     done < "$backup/targets"
 
     systemctl daemon-reload
-
-    restore_timers "$backup"
 
     echo "Previous component versions restored"
     echo "Live SQLite database preserved"
@@ -296,14 +313,11 @@ install_release() {
 
     save_backup "$backup"
 
-    trap '
-        rc=$?
-        trap - ERR
-        echo "ERROR: Installation interrupted"
-        echo "Backup: '"$backup"'"
-        echo "Run rollback after reviewing the failure"
-        exit "$rc"
-    ' ERR
+    write_pointer "$JOURNAL" "$backup"
+    DEPLOY_BACKUP="$backup"
+    trap 'deployment_failure "$DEPLOY_BACKUP"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     stop_timers
     wait_workers
@@ -316,6 +330,9 @@ install_release() {
     test ! -e /run/pbs-storage-watchdog.fail
 
     "$RELEASE/bin/pbs-storage-check"
+    require_empty_sources
+    systemctl stop smartmontools.service
+    FILES_CHANGED=1
 
     install -d -m 700 \
         /var/spool/pbs-smart-inbox \
@@ -351,9 +368,10 @@ install_release() {
     "$BASE/pbs-guard-recovery-check"
 
     "$BASE/pbs-smart-queue" status
+    "$BASE/pbs-storage-check"
 
     test "$(systemctl show pbs-storage-watchdog.service \
-        -p TimeoutStartUSec --value)" = "8min"
+        -p TimeoutStartUSec --value)" = "10min"
 
     flock -u 9
 
@@ -363,10 +381,12 @@ install_release() {
         systemctl enable --now "$timer"
     done
 
-    printf '%s\n' "$backup" > "$BACKUPS/last-deployment"
+    write_pointer "$BACKUPS/last-deployment" "$backup"
+    systemctl start smartmontools.service
+    systemctl is-active --quiet smartmontools.service
+    rm -f "$JOURNAL"
     sync -f "$BACKUPS"
-
-    trap - ERR
+    trap - EXIT INT TERM
 
     echo "===== INSTALLATION COMPLETE ====="
     echo "Rollback backup: $backup"
@@ -376,7 +396,11 @@ rollback_release() {
     local backup="${1:-}"
 
     if [ -z "$backup" ]; then
-        backup=$(cat "$BACKUPS/last-deployment")
+        if [ -f "$JOURNAL" ]; then
+            backup=$(cat "$JOURNAL")
+        else
+            backup=$(cat "$BACKUPS/last-deployment")
+        fi
     fi
 
     test -f "$backup/targets"
@@ -391,21 +415,102 @@ rollback_release() {
             ;;
     esac
 
-    stop_timers
-    wait_workers
-
-    exec 9>"$LOCK"
-    flock -w 30 9
-
     test ! -e "$STATE/critical.lock"
     test ! -e "$STATE/recovery.in-progress"
-
+    require_empty_sources
+    write_pointer "$JOURNAL" "$backup"
+    DEPLOY_BACKUP="$backup"
+    trap 'deployment_failure "$DEPLOY_BACKUP"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    systemctl stop smartmontools.service
+    stop_timers
+    wait_workers
+    exec 9>"$LOCK"
+    flock -w 30 9
+    test ! -e "$STATE/critical.lock"
+    test ! -e "$STATE/recovery.in-progress"
+    require_empty_sources
+    FILES_CHANGED=1
     restore_files "$backup"
-
     flock -u 9
+    restore_timers "$backup"
+    systemctl start smartmontools.service
+    systemctl is-active --quiet smartmontools.service
+    rm -f "$JOURNAL"
+    sync -f "$BACKUPS"
+    trap - EXIT INT TERM
 
     echo "===== ROLLBACK COMPLETE ====="
     echo "No PBS restart performed"
+}
+
+write_pointer() {
+    local temp
+    temp=$(mktemp "$BACKUPS/.pointer.XXXXXX")
+    printf '%s\n' "$2" > "$temp"
+    sync -f "$temp"
+    mv -fT "$temp" "$1"
+    sync -f "$BACKUPS"
+}
+
+require_empty_sources() {
+    python3 - <<'PY2'
+from pathlib import Path
+import json
+for directory in (Path("/var/spool/pbs-smart-inbox"), Path("/var/lib/pbs-storage-watchdog/events")):
+    if any(directory.glob("*.json")):
+        raise SystemExit("Persistent alerts pending; drain before rollback")
+state = Path("/var/lib/pbs-storage-watchdog/incident.json")
+if state.exists():
+    data = json.loads(state.read_text())
+    if data.get("pending") != [] or data.get("phase") not in ("HEALTHY", "RECOVERED"):
+        raise SystemExit("Watchdog incident requires review")
+PY2
+}
+
+deployment_failure() {
+    local rc=$? backup="$1"
+    trap - EXIT INT TERM
+    echo "ERROR: Deployment interrupted ($rc). Backup: $backup" >&2
+    # Use a fresh subshell with errexit, not an if-tested function.
+    set +e
+    exec 9>&-
+    (
+        set -e
+        if [ "$FILES_CHANGED" = 1 ]; then
+            systemctl stop smartmontools.service
+            stop_timers
+            wait_workers
+            exec 9>"$LOCK"
+            flock -w 30 9
+            test ! -e "$STATE/critical.lock"
+            test ! -e "$STATE/recovery.in-progress"
+            require_empty_sources
+            restore_files "$backup"
+            flock -u 9
+        fi
+        if [ "$OPERATION" = rollback ] && [ "$FILES_CHANGED" = 0 ]; then
+            echo "Rollback refused before file changes; restoring current timers"
+            for timer in "${TIMERS[@]}"; do
+                if systemctl is-enabled --quiet "$timer"; then
+                    systemctl start "$timer"
+                fi
+            done
+        else
+            restore_timers "$backup"
+        fi
+        systemctl start smartmontools.service
+        rm -f "$JOURNAL"
+        sync -f "$BACKUPS"
+    )
+    if [ "$?" -eq 0 ]; then
+        echo "Previous protection restored" >&2
+    else
+        echo "ERROR: Automatic rollback incomplete; journal retained" >&2
+        echo "Inspect protection immediately; do not clear critical locks" >&2
+    fi
+    exit 1
 }
 
 case "${1:-}" in
@@ -413,9 +518,17 @@ case "${1:-}" in
         check_release
         ;;
     --install)
+        install -d -m 700 "$BACKUPS"
+        exec 8>"$DEPLOY_LOCK"
+        flock -n 8
+        test ! -e "$JOURNAL" || { echo "Interrupted deployment requires review"; exit 1; }
         install_release
         ;;
     --rollback)
+        install -d -m 700 "$BACKUPS"
+        exec 8>"$DEPLOY_LOCK"
+        flock -n 8
+        OPERATION=rollback
         rollback_release "${2:-}"
         ;;
     *)

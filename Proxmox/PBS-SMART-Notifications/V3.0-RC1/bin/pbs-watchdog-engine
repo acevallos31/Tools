@@ -82,7 +82,9 @@ def transition(state, level, message):
     print("Transition:", level, flush=True)
 
 def register_pending(state):
-    while state["pending"]:
+    for _ in range(4):
+        if not state["pending"]:
+            break
         event = state["pending"][0]
 
         success = run([
@@ -102,7 +104,7 @@ def register_pending(state):
         state["pending"].pop(0)
         save(state)
 
-    return True
+    return not state["pending"]
 
 def protect():
     lock_ok = False
@@ -202,8 +204,7 @@ def reconcile_recovery():
 def main():
     if RECOVERY_MARKER.exists():
         try:
-            if not reconcile_recovery():
-                return 1
+            return 0 if reconcile_recovery() else 1
         except (OSError, ValueError, TypeError, AttributeError) as error:
             print("ERROR: Recovery reconciliation:",
                   type(error).__name__, flush=True)

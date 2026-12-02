@@ -6,6 +6,6 @@ After=local-fs.target docker.service
 Type=oneshot
 User=root
 ExecStart=/opt/pbs/smart-alerts/pbs-watchdog-engine --run
-TimeoutStartSec=480
+TimeoutStartSec=600
 UMask=0077
 NoNewPrivileges=true
