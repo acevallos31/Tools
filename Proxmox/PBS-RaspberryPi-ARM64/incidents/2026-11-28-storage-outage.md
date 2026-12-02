@@ -33,10 +33,16 @@ Evidencia local de este incidente: /var/backups/pbs-storage-incidents/20261202-1
 
 ## Hallazgos y acciones pendientes
 
-- Cola SQLite persistente conserva alertas, pero depende del helper de entrega dentro de PBS. Dos mensajes alcanzaron 90 intentos con espera de 3600 s; entrega final pendiente de comprobar. Evaluar canal critico independiente sin sustituir cola existente.
-- Journald Storage=volatile; registros del incidente no disponibles. Evaluar persistencia limitada en NVMe (512M, 30 dias como propuesta, no implementada).
+- Cola SQLite persistente conserva alertas, pero depende del helper de entrega dentro de PBS. Dos mensajes alcanzaron 90 intentos con espera de 3600 s; ambos mensajes se conservaron y fueron reenviados el 2 dic a las 10:13:22 y 10:13:23, intento 91. Cola posterior: 0 pendientes. Recepcion final de esos dos mensajes no confirmada. Canal independiente SMTP desarrollado y validado en staging, incluida recepcion real de un correo de prueba; despliegue pendiente.
+- Journald estaba en modo volatile; registros del incidente no disponibles. El 2 dic a las 10:11 se habilito Storage=persistent mediante /etc/systemd/journald.conf.d/90-pbs-persistent.conf, SystemMaxUse=512M, SystemKeepFree=2G, MaxRetentionSec=30day y Compress=yes. Se confirmaron archivos persistentes, evento de prueba y uso aproximado de 67.8 MiB; no se ha probado reinicio.
 - Investigar desconexion USB/SSD; throttled=0x0 al consultar no descarta eventos historicos.
 - Verificar integridad de snapshots y recuperar respaldos omitidos.
 - Mantener bloqueo manual, watchdog y politica Docker no. No se modificaron UAS, politica de reinicio ni sistema de correo durante esta recuperacion.
+
+## Seguimiento del 2 de diciembre
+
+- Se desarrollo y verifico en staging un sistema de alertas con inbox persistente, SQLite transaccional, claves de eventos, historial de entrega, SMTP directo como alternativa, watchdog modular, recuperacion manual y reconciliacion de recuperacion interrumpida. Los escenarios de fallo de Docker, almacenamiento y escritura fueron simulados; no se indujo un fallo fisico.
+- El paquete candidato V3.0-RC1 fue exportado y su SHA256 y manifiesto interno verificados. El precheck local del instalador paso; el despliegue y rollback integral del instalador siguen pendientes. PBS en produccion permanecio healthy con restart policy no y cola vacia.
+- La verificacion de snapshots, los respaldos omitidos y la causa raiz de la perdida del montaje siguen pendientes.
 
 No se declara causa raiz confirmada ni incidente cerrado. Este cambio es exclusivamente documental.
