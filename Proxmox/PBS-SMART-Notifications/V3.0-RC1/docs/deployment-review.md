@@ -1,0 +1,14 @@
+# Revision de despliegue - bloqueadores antes de produccion
+
+El paquete exportado fue validado por SHA256, sintaxis y precheck en el host. Las siguientes observaciones proceden de una revision estatica posterior a esas pruebas. No se afirma que hayan ocurrido en produccion.
+
+1. `stop_timers` ignora errores. El manejador ERR del instalador no restaura automaticamente temporizadores; una interrupcion puede dejar la proteccion inactiva. Se requiere bloqueo exclusivo de despliegue, registro persistente del estado del despliegue, parada comprobada, reactivacion/rollback segura y pruebas de fallo. La ruta de rollback por defecto solo se publica al final de una instalacion exitosa.
+2. El rollback restaura binarios y units, pero deja inbox y eventos de la version nueva en el NVMe. Debe drenar o conservar un procesador compatible; no se debe restaurar una SQLite antigua sobre la activa. La compatibilidad con el esquema ampliado no sustituye esta validacion.
+3. El rollback no puede ejecutarse con un bloqueo critico o recovery journal presente; debe definir un procedimiento de recuperacion separado, sin borrar evidencia ni levantar PBS automaticamente. Los modos de fallo y la ejecucion repetida del instalador requieren pruebas aisladas.
+4. La preparacion de un mensaje en la cola puede lanzar una excepcion antes de `_deliver`; un mensaje malformado puede retrasar otros mensajes. La serializacion SMTP tambien puede aumentar el tamano del mensaje por encima del limite del fallback. Evaluar aislamiento por mensaje, limites y conservacion de evidencia.
+5. El watchdog mantiene su bloqueo mientras procesa eventos pendientes. La cantidad de pendientes no tiene un limite global; un bloqueo del kernel no es interrumpible de forma garantizada. Validar tiempo total y controles de capacidad. No se promete recuperacion ante perdida fisica del NVMe ni exactamente una entrega SMTP.
+6. La autorizacion temporal del Guard coordina procesos root, no protege contra un operador root; el PID y cmdline no constituyen una credencial de seguridad. Debe probarse la integracion real con systemd y conservarse el bloqueo durante recuperaciones incompletas. Arranque directo con docker start queda fuera de esta proteccion.
+7. El precheck SQLite usa una conexion que puede crear una base si no existe. Debe exigir una base existente y abrirla en modo de solo lectura. Revisar todos los requisitos del despliegue previo.
+8. El manifiesto publico difiere del original porque se generalizo storage-check y se incluyo el instalador en la verificacion. Ejecutar precheck con la configuracion local antes de utilizar el paquete publico. No publicar archivos de configuracion privados, SQLite, spool ni credenciales.
+
+No fusionar como release estable ni instalar hasta resolver y verificar estos puntos. El desarrollo no cambia el codigo oficial de PBS. Los backups omitidos, integridad de snapshots y diagnostico USB/SSD son tareas operativas independientes.

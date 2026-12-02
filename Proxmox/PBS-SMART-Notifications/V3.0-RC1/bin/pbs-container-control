@@ -1,0 +1,93 @@
+#!/bin/bash
+set -u
+
+CONTAINER="pbs"
+GUARD="pbs-guard.service"
+
+container_status() {
+    local result
+
+    if ! result=$(timeout 8 /usr/bin/docker inspect \
+        --format '{{.State.Running}} {{.State.Status}}' \
+        "$CONTAINER" 2>/dev/null)
+    then
+        printf 'UNKNOWN\n'
+        return 2
+    fi
+
+    case "$result" in
+        "true running")
+            printf 'RUNNING\n'
+            return 0
+            ;;
+        "false exited"|"false created")
+            printf 'STOPPED\n'
+            return 0
+            ;;
+        *)
+            printf 'UNKNOWN\n'
+            return 2
+            ;;
+    esac
+}
+
+guard_status() {
+    timeout 8 /usr/bin/systemctl show "$GUARD" \
+        --property=ActiveState \
+        --value
+}
+
+stop_pbs() {
+    local state
+    local guard
+
+    echo "Requesting PBS protection"
+
+    if ! timeout 155 /usr/bin/systemctl stop "$GUARD"
+    then
+        echo "WARNING: Guard stop not confirmed" >&2
+    fi
+
+    state=$(container_status) || state="UNKNOWN"
+
+    if [ "$state" != "STOPPED" ]; then
+        if ! timeout 135 /usr/bin/docker stop \
+            -t 120 "$CONTAINER"
+        then
+            echo "WARNING: Docker stop failed" >&2
+        fi
+    fi
+
+    state=$(container_status) || state="UNKNOWN"
+    guard=$(guard_status) || guard="unknown"
+
+    if [ "$state" = "STOPPED" ] &&
+       { [ "$guard" = "inactive" ] ||
+         [ "$guard" = "failed" ]; }
+    then
+        echo "PBS shutdown confirmed"
+        return 0
+    fi
+
+    echo "ERROR: PBS protection not confirmed" >&2
+    echo "Container: $state" >&2
+    echo "Guard: $guard" >&2
+
+    return 1
+}
+
+case "${1:-status}" in
+    status)
+        container_status
+        ;;
+    guard-status)
+        guard_status
+        ;;
+    stop)
+        stop_pbs
+        ;;
+    *)
+        echo "Usage: $0 {status|guard-status|stop}" >&2
+        exit 2
+        ;;
+esac

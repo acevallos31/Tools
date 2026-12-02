@@ -1,0 +1,45 @@
+# PBS SMART Alerts and Storage Protection - V3.0-RC1
+
+**Candidata de desarrollo. No instalar en produccion hasta aprobar el instalador y rollback.**
+
+Sistema externo para PBS Docker ARM64 en Raspberry Pi, sobre Debian 12/systemd. No modifica el codigo, la imagen ni el datastore de Proxmox Backup Server. Requiere la instalacion anterior funcional (PBS Guard, contenedor `pbs`, politicas de montaje y restart `no`, handler SMART, base SQLite y configuracion SMTP). No es un instalador de PBS desde cero.
+
+## Arquitectura
+
+- SMART -> Durable Inbox JSON -> SQLite.
+- Storage Check + Container Control -> Watchdog Engine -> Event Store JSON -> SQLite.
+- Alert Ingress transfiere las dos fuentes persistentes; Alert Delivery procesa la cola independientemente de Docker.
+- El canal preferido es el helper PBS con protocolo `checked-delivery-v1`. Si el helper no esta disponible antes de intentar enviar, se utiliza SMTP Gmail directo con STARTTLS. No se cambia el correo nativo de PBS. No se usa el fallback inmediatamente tras un intento de entrega fallido, para limitar duplicados.
+- WARNING en el primer fallo; CRITICAL en el segundo; RECOVERED solo tras detencion confirmada cuando existe bloqueo critico. La recuperacion requiere revision manual. El recovery journal permite reconciliar intentos de recuperacion interrumpidos.
+
+## Configuracion local (no publicar)
+
+La unica adaptacion funcional respecto del paquete validado en la Raspberry Pi es la lectura del UUID y dispositivo desde `/etc/pbs-smart-alerts/storage.conf`, en lugar de incluirlos en el codigo. La adaptacion publica requiere precheck en el host. El archivo tiene exactamente dos lineas, en el orden del ejemplo, propietario root y modo 0600. No se ejecuta como codigo shell.
+
+```sh
+sudo install -d -m 700 /etc/pbs-smart-alerts
+sudo install -m 600 config/storage.conf.example /etc/pbs-smart-alerts/storage.conf
+sudoedit /etc/pbs-smart-alerts/storage.conf
+findmnt -n -M /mnt/pbs -o UUID
+ls -l /dev/disk/by-id/
+```
+
+El operador debe confirmar el UUID EXT4 y el enlace by-id del dispositivo correcto; no usar identificadores de ejemplo. Las rutas /mnt/pbs y /mnt/pbs/datastore/datastore/.chunks corresponden a la topologia probada. El Guard existente debe comprobar el mismo UUID y datastore, y conservar su drop-in de bloqueo critico. El fallback requiere el target habilitado smtp-pbs-alerts en /opt/pbs/config, smtp.gmail.com:587 STARTTLS, un destinatario literal y credenciales privadas propiedad de root con modo 0600 (o mas restrictivo). No copiar estas credenciales al repositorio.
+
+## Verificacion
+
+```sh
+sha256sum -c SHA256SUMS
+bash tests/smoke.sh
+sudo bash install.sh --check
+```
+
+El modo check presupone una instalacion anterior operativa. No ejecuta el despliegue. La prueba smoke utiliza un directorio temporal y forwarder simulado, sin tocar Docker ni enviar correo.
+
+## Despliegue y rollback
+
+Los modos `--install` y `--rollback [backup-directory]` se incluyen para revision, pero no estan autorizados para produccion en esta candidata. No ejecutar hasta resolver los bloqueadores de `docs/deployment-review.md`. La cola SQLite viva y los eventos persistentes no se restauran desde una copia antigua. El paquete original local sigue intacto.
+
+## Evidencia y limites
+
+Consultar `evidence/2026-12-02-validation.md` y `CHANGELOG.md`. El historial de deduplicacion dura 90 dias. La entrega SMTP es al menos una vez, no exactamente una vez; un fallo despues de DATA aceptado y antes del commit SQLite puede ocasionar duplicados. Los limites y fallos del NVMe fisico impiden prometer persistencia ilimitada. Las pruebas de almacenamiento, Docker y apagones son simuladas; la recepcion del SMTP alternativo fue confirmada con un correo real de prueba. No se ha verificado aun la integridad de todos los snapshots ni la causa raiz de la desconexion del almacenamiento.

@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess
+import tempfile
+
+from pathlib import Path
+from email.message import EmailMessage
+from email import policy
+from datetime import datetime
+
+os.umask(0o077)
+
+MAX_BATCH = 4
+
+def sync_dir(path):
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def atomic_write(path, data):
+    fd, name = tempfile.mkstemp(
+        prefix=".event-", dir=path.parent
+    )
+
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+        os.replace(name, path)
+        sync_dir(path.parent)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+def record(directory, incident, level, message):
+    if not re.fullmatch(r"[a-zA-Z0-9-]{1,100}", incident):
+        raise ValueError("Invalid incident ID")
+
+    key = f"storage:{incident}:{level.lower()}"
+    path = directory / f"{incident}-{level.lower()}.json"
+
+    if path.exists():
+        print("Event already registered:", key)
+        return
+
+    event = {
+        "key": key,
+        "incident": incident,
+        "level": level,
+        "message": message,
+        "created_at": datetime.now().astimezone().isoformat(),
+    }
+
+    atomic_write(
+        path,
+        json.dumps(event).encode("utf-8")
+    )
+
+    print("Event registered:", key)
+
+def flush(directory, queue):
+    failed = 0
+
+    def event_order(path):
+        event = json.loads(path.read_text())
+
+        priority = {
+            "WARNING": 0,
+            "CRITICAL": 1,
+            "RECOVERED": 2,
+        }
+
+        return (
+            datetime.fromisoformat(event["created_at"]),
+            priority[event["level"]],
+            event["key"],
+        )
+
+    with (directory / "events.lock").open("a+b") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        files = list(directory.glob("*.json"))
+
+    valid = []
+
+    for path in files:
+        try:
+            valid.append((event_order(path), path))
+        except Exception as error:
+            print("Invalid event preserved:", path.name,
+                  type(error).__name__)
+            failed += 1
+
+    valid.sort(key=lambda item: item[0])
+
+    for _, path in valid[:MAX_BATCH]:
+        event = json.loads(path.read_text())
+
+        msg = EmailMessage(policy=policy.SMTP)
+        msg["From"] = "PBS Storage Monitor <root@localhost>"
+        msg["To"] = "root@localhost"
+        msg["Subject"] = "[PBS STORAGE] " + event["level"]
+
+        msg.set_content(
+            "PBS Storage Watchdog\n\n"
+            + "Incident: " + event["incident"] + "\n"
+            + "Event: " + event["level"] + "\n"
+            + "Time: " + event["created_at"] + "\n\n"
+            + event["message"] + "\n"
+        )
+
+        with tempfile.NamedTemporaryFile(
+            dir=directory,
+            prefix="mail-",
+            suffix=".eml"
+        ) as stream:
+            stream.write(msg.as_bytes())
+            stream.flush()
+
+            try:
+                result = subprocess.run(
+                    [
+                        queue,
+                        "enqueue",
+                        stream.name,
+                        "--event-key",
+                        event["key"],
+                    ],
+                    timeout=20,
+                    check=False
+                )
+
+                if result.returncode != 0:
+                    failed += 1
+                    continue
+
+            except (OSError, subprocess.TimeoutExpired):
+                failed += 1
+                continue
+
+        with (directory / "events.lock").open("a+b") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            path.unlink()
+            sync_dir(directory)
+
+        print("Event acknowledged:", event["key"])
+
+    return 1 if failed else 0
+
+def main():
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument("--directory", required=True)
+    parser.add_argument("--queue", required=True)
+
+    commands = parser.add_subparsers(
+        dest="command", required=True
+    )
+
+    put = commands.add_parser("record")
+    put.add_argument("incident")
+    put.add_argument(
+        "level",
+        choices=["WARNING", "CRITICAL", "RECOVERED"]
+    )
+    put.add_argument("message")
+
+    commands.add_parser("flush")
+    commands.add_parser("status")
+
+    args = parser.parse_args()
+
+    directory = Path(args.directory)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    if directory.is_symlink():
+        raise RuntimeError("Unsafe event directory")
+
+    if directory.stat().st_mode & 0o077:
+        raise RuntimeError("Unsafe directory permissions")
+
+    if args.command == "flush":
+        with (directory / "worker.lock").open("a+b") as worker:
+            try:
+                fcntl.flock(
+                    worker.fileno(),
+                    fcntl.LOCK_EX | fcntl.LOCK_NB
+                )
+            except BlockingIOError:
+                print("Event worker already running")
+                return 0
+
+            return flush(directory, args.queue)
+
+    with (directory / "events.lock").open("a+b") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+
+        if args.command == "record":
+            record(
+                directory,
+                args.incident,
+                args.level,
+                args.message
+            )
+
+        else:
+            count = len(list(directory.glob("*.json")))
+            print(f"pending_events={count}")
+
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())

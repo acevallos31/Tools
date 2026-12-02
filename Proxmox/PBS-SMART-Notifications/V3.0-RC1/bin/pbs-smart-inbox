@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+
+import argparse
+import base64
+import fcntl
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import uuid
+
+from pathlib import Path
+
+os.umask(0o077)
+
+MAX_MESSAGE_BYTES = 256 * 1024
+MAX_BATCH = 4
+MAX_FILES = 1000
+MAX_INBOX_BYTES = 64 * 1024 * 1024
+
+def sync_directory(directory):
+    fd = os.open(directory, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def atomic_write(path, data):
+    fd, name = tempfile.mkstemp(
+        prefix=".incoming-",
+        dir=path.parent
+    )
+
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+        os.replace(name, path)
+        sync_directory(path.parent)
+
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+def record(directory, source, key):
+    body = Path(source).read_bytes()
+
+    if not body or len(body) > MAX_MESSAGE_BYTES:
+        raise ValueError("Invalid message size")
+
+    if not key:
+        key = "smart-inbox:" + str(uuid.uuid4())
+
+    if len(key) > 512:
+        raise ValueError("Invalid event key")
+
+    digest = hashlib.sha256(
+        key.encode("utf-8")
+    ).hexdigest()
+
+    path = directory / (digest + ".json")
+
+    if path.exists():
+        print("Inbox duplicate ignored")
+        return 0
+
+    data = {
+        "event_key": key,
+        "body": base64.b64encode(body).decode("ascii"),
+        "sha256": hashlib.sha256(body).hexdigest(),
+    }
+
+    encoded = json.dumps(data).encode("utf-8")
+
+    files = list(directory.glob("*.json"))
+
+    if len(files) >= MAX_FILES:
+        raise RuntimeError("Inbox message limit reached")
+
+    used = sum(p.stat().st_size for p in files)
+
+    if used + len(encoded) > MAX_INBOX_BYTES:
+        raise RuntimeError("Inbox byte limit reached")
+
+    atomic_write(path, encoded)
+
+    print("Inbox message persisted")
+    return 0
+
+def flush(directory, queue):
+    failed = False
+
+    with (directory / "inbox.lock").open("a+b") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+
+        files = sorted(
+            directory.glob("*.json"),
+            key=lambda p: (p.stat().st_mtime_ns, p.name)
+        )
+
+    attempted = 0
+
+    for path in files:
+
+        if attempted >= MAX_BATCH:
+            break
+        try:
+            data = json.loads(path.read_text())
+
+            body = base64.b64decode(
+                data["body"],
+                validate=True
+            )
+
+            if hashlib.sha256(body).hexdigest() != data["sha256"]:
+                raise ValueError("Message checksum mismatch")
+
+            attempted += 1
+
+            with tempfile.NamedTemporaryFile(
+                prefix="smart-inbox-",
+                suffix=".eml"
+            ) as stream:
+
+                stream.write(body)
+                stream.flush()
+
+                result = subprocess.run(
+                    [
+                        queue,
+                        "enqueue",
+                        stream.name,
+                        "--event-key",
+                        data["event_key"],
+                    ],
+                    timeout=25,
+                    check=False
+                )
+
+            if result.returncode != 0:
+                failed = True
+                continue
+
+            with (directory / "inbox.lock").open("a+b") as lock:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                path.unlink()
+                sync_directory(directory)
+
+            print("Inbox message acknowledged")
+
+        except Exception as error:
+            print(
+                "Inbox transfer pending:",
+                type(error).__name__
+            )
+            failed = True
+
+    return int(failed)
+
+def main():
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--directory",
+        required=True
+    )
+
+    parser.add_argument(
+        "--queue",
+        required=True
+    )
+
+    commands = parser.add_subparsers(
+        dest="command",
+        required=True
+    )
+
+    add = commands.add_parser("record")
+    add.add_argument("message")
+    add.add_argument("--event-key")
+
+    commands.add_parser("flush")
+    commands.add_parser("status")
+
+    args = parser.parse_args()
+
+    directory = Path(args.directory)
+
+    directory.mkdir(
+        mode=0o700,
+        parents=True,
+        exist_ok=True
+    )
+
+    info = directory.stat()
+
+    if (
+        directory.is_symlink()
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+    ):
+        raise PermissionError("Unsafe inbox directory")
+
+    if args.command == "flush":
+        with (directory / "worker.lock").open("a+b") as worker:
+            try:
+                fcntl.flock(
+                    worker.fileno(),
+                    fcntl.LOCK_EX | fcntl.LOCK_NB
+                )
+            except BlockingIOError:
+                print("Inbox worker already running")
+                return 0
+
+            return flush(directory, args.queue)
+
+    with (directory / "inbox.lock").open("a+b") as lock:
+
+        fcntl.flock(
+            lock.fileno(),
+            fcntl.LOCK_EX
+        )
+
+        if args.command == "record":
+            return record(
+                directory,
+                args.message,
+                args.event_key
+            )
+
+        print(
+            "inbox_pending=",
+            len(list(directory.glob("*.json"))),
+            sep=""
+        )
+
+        return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())

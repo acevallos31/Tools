@@ -1,0 +1,18 @@
+[Unit]
+Description=Transfer persistent PBS alerts into SQLite
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=-/opt/pbs/smart-alerts/pbs-smart-inbox --directory /var/spool/pbs-smart-inbox --queue /opt/pbs/smart-alerts/pbs-smart-queue flush
+ExecStart=/opt/pbs/smart-alerts/pbs-watchdog-events --directory /var/lib/pbs-storage-watchdog/events --queue /opt/pbs/smart-alerts/pbs-smart-queue flush
+TimeoutStartSec=240
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/spool/pbs-smart-inbox
+ReadWritePaths=/var/spool/pbs-smart-mail
+ReadWritePaths=/var/lib/pbs-storage-watchdog/events

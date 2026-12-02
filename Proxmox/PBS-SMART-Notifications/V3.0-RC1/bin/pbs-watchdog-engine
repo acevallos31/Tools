@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import uuid
+
+from pathlib import Path
+
+os.umask(0o077)
+
+BASE = Path(__file__).resolve().parent
+STATE = Path("/var/lib/pbs-storage-watchdog")
+EVENTS = STATE / "events"
+HANDLER = BASE / "pbs-watchdog-events"
+STORAGE_CHECK = BASE / "pbs-storage-check"
+CONTROL = BASE / "pbs-container-control"
+QUEUE = BASE / "pbs-smart-queue"
+LOCK = Path("/run/pbs-storage-watchdog.lock")
+
+STATE_FILE = STATE / "incident.json"
+RECOVERY_MARKER = STATE / "recovery.in-progress"
+CRITICAL = STATE / "critical.lock"
+
+def atomic_write(path, data):
+    fd, name = tempfile.mkstemp(
+        prefix=".state-", dir=path.parent
+    )
+
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+        os.replace(name, path)
+
+        directory = os.open(path.parent, os.O_DIRECTORY)
+
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+def save(state):
+    atomic_write(
+        STATE_FILE,
+        json.dumps(state).encode("utf-8")
+    )
+
+def run(command, timeout=20):
+    try:
+        result = subprocess.run(
+            [str(item) for item in command],
+            timeout=timeout,
+            check=False
+        )
+
+        return result.returncode == 0
+
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+def transition(state, level, message):
+    state["phase"] = level
+
+    state["pending"].append({
+        "incident": state["incident"],
+        "level": level,
+        "message": message,
+    })
+
+    save(state)
+
+    print("Transition:", level, flush=True)
+
+def register_pending(state):
+    while state["pending"]:
+        event = state["pending"][0]
+
+        success = run([
+            HANDLER,
+            "--directory", EVENTS,
+            "--queue", QUEUE,
+            "record",
+            event["incident"],
+            event["level"],
+            event["message"],
+        ])
+
+        if not success:
+            print("Event registration pending")
+            return False
+
+        state["pending"].pop(0)
+        save(state)
+
+    return True
+
+def protect():
+    lock_ok = False
+
+    try:
+        if not CRITICAL.exists():
+            atomic_write(CRITICAL, b"critical\n")
+
+        lock_ok = CRITICAL.is_file()
+
+    except OSError as error:
+        print("ERROR: Cannot persist critical lock:",
+              type(error).__name__, flush=True)
+
+    stopped = run([CONTROL, "stop"], timeout=330)
+
+    if not stopped:
+        print("ERROR: PBS protection not confirmed",
+              flush=True)
+
+    return lock_ok and stopped
+
+def load_state():
+    if not STATE_FILE.exists():
+        return {
+            "incident": None,
+            "phase": "HEALTHY",
+            "pending": [],
+        }
+
+    state = json.loads(STATE_FILE.read_text())
+
+    if not isinstance(state, dict):
+        raise ValueError("Invalid state")
+
+    if state.get("phase") not in (
+        "HEALTHY", "WARNING", "CRITICAL", "RECOVERED"
+    ):
+        raise ValueError("Invalid phase")
+
+    incident = state.get("incident")
+
+    if state["phase"] != "HEALTHY":
+        uuid.UUID(incident)
+
+    if not isinstance(state.get("pending"), list):
+        raise ValueError("Invalid pending events")
+
+    for event in state["pending"]:
+        if not isinstance(event, dict):
+            raise ValueError("Invalid event")
+
+        if event.get("level") not in (
+            "WARNING", "CRITICAL", "RECOVERED"
+        ):
+            raise ValueError("Invalid event level")
+
+        if not isinstance(event.get("message"), str):
+            raise ValueError("Invalid event message")
+
+        uuid.UUID(event.get("incident", incident))
+
+    return state
+
+def reconcile_recovery():
+    print("Interrupted manual recovery detected", flush=True)
+
+    if not protect():
+        print("Recovery rollback pending", flush=True)
+        return False
+
+    previous = RECOVERY_MARKER.read_bytes()
+    state = json.loads(previous)
+
+    if state.get("phase") != "RECOVERED":
+        raise ValueError("Invalid recovery journal phase")
+
+    uuid.UUID(state.get("incident"))
+
+    if state.get("pending") != []:
+        raise ValueError("Invalid recovery journal events")
+
+    atomic_write(STATE_FILE, previous)
+
+    RECOVERY_MARKER.unlink()
+
+    directory = os.open(STATE, os.O_DIRECTORY)
+
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+    print("Interrupted recovery rolled back", flush=True)
+    return True
+
+def main():
+    if RECOVERY_MARKER.exists():
+        try:
+            if not reconcile_recovery():
+                return 1
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            print("ERROR: Recovery reconciliation:",
+                  type(error).__name__, flush=True)
+            return 1
+
+    try:
+        state = load_state()
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        print("ERROR: Persistent state invalid:",
+              type(error).__name__, flush=True)
+
+        protect()
+
+        print("Manual state recovery required", flush=True)
+        return 1
+
+    for event in state["pending"]:
+        if "incident" not in event:
+            event["incident"] = state["incident"]
+
+    healthy = run([STORAGE_CHECK], timeout=45)
+    phase = state["phase"]
+    protected = True
+
+    if CRITICAL.exists() or phase == "CRITICAL":
+        protected = protect()
+
+        if not protected:
+            print("Critical protection pending")
+
+        if phase not in ("CRITICAL", "RECOVERED"):
+            if not state["incident"]:
+                state["incident"] = str(uuid.uuid4())
+
+            transition(
+                state,
+                "CRITICAL",
+                "Critical lock detected. PBS protection required."
+            )
+
+        if healthy and protected and state["phase"] == "CRITICAL":
+            transition(
+                state,
+                "RECOVERED",
+                "Storage recovered. Manual review required."
+            )
+
+    elif not healthy:
+        if phase in ("HEALTHY", "RECOVERED"):
+            state["incident"] = str(uuid.uuid4())
+
+            transition(
+                state,
+                "WARNING",
+                "First storage check failed."
+            )
+
+        elif phase == "WARNING":
+            protected = protect()
+
+            transition(
+                state,
+                "CRITICAL",
+                "Second storage check failed."
+            )
+
+            if not protected:
+                print("Critical protection pending")
+
+    elif phase == "WARNING":
+        transition(
+            state,
+            "RECOVERED",
+            "Storage recovered before critical shutdown."
+        )
+
+    # Register events locally without accessing SQLite.
+    registered = register_pending(state)
+
+    if not registered:
+        print("Persistent event registration pending")
+
+    print("Current phase:", state["phase"])
+    print("Critical lock:", CRITICAL.exists())
+
+    return 0 if protected and registered else 1
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--run"]:
+        print("Usage: pbs-watchdog-engine --run")
+        raise SystemExit(2)
+
+    if os.geteuid() != 0:
+        raise SystemExit("ERROR: Root required")
+
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    with LOCK.open("a+b") as lock:
+        try:
+            fcntl.flock(
+                lock.fileno(),
+                fcntl.LOCK_EX | fcntl.LOCK_NB
+            )
+        except BlockingIOError:
+            print("Watchdog already running")
+            raise SystemExit(0)
+
+        try:
+            result = main()
+        except OSError as error:
+            print("ERROR: Persistent storage failure:",
+                  type(error).__name__, flush=True)
+
+            protect()
+            result = 1
+
+        raise SystemExit(result)
