@@ -30,7 +30,7 @@ Microsoft's public endpoint web service supports /version and /endpoints for Wor
 - https://manual.mikrotik.com/docs/firewall-and-quality-of-service/firewall/address-lists/
 
 ## Validation status
-The rc2 synchronizer was validated against RouterOS CHR 7.24.8 in an isolated lab (see evidence below). The Windows diagnostics and production firewall policy have not been validated. RC3 packaging requires its own acceptance test.
+The rc2 synchronizer was validated against RouterOS CHR 7.24.8 in an isolated lab (see evidence below). The Windows diagnostics and production firewall policy have not been validated. RC3 persistent container startup, healthcheck and manual restart recovery have also been validated in the lab.
 
 ## API probe and field validation (2026-12-09)
 Run `probe-api.rsc` manually after replacing its UUID placeholder with a persistent installation-specific UUID. This is a read-only diagnostic, not a scheduler. A RouterOS 7.24.6 RB2011 field test of the two constituent queries succeeded with TLS validation: Worldwide version 2026113000, Exchange plus Common, 50 records, 22,740 bytes. The version endpoint returned an object, not an array. The combined packaged probe has not yet been run. The response included required URL-only records 69, 184 and 193, so IP-only synchronization is insufficient. Do not publish raw customer logs. Router-originated DNS/NTP over policy-based IPsec may require specific routes with a protected local preferred source; verify failover and retain leak prevention. Different corporate resolvers can return different CDN addresses even within the same DNS service. Do not change DNS provider or DHCP merely to accommodate the allowlist. The fetch user-output size limit must be considered before expanding service areas. The original probe is read-only; see lab synchronization below.
@@ -144,4 +144,15 @@ docker compose --env-file /path/to/lab.env -f compose.yaml -f compose.lab.yaml u
 docker compose --env-file /path/to/lab.env -f compose.yaml -f compose.lab.yaml ps
 docker compose --env-file /path/to/lab.env -f compose.yaml -f compose.lab.yaml logs --tail 20
 ```
-Stop with the same Compose options and `stop endpoint-manager`. To uninstall the service without deleting its snapshots, use `down` without `-v` after stopping it, and separately execute the documented scoped RouterOS rollback if desired. Never use `down -v` unless deliberate state destruction is intended. Restart after changing the external configuration; the pinned version will not be automatically changed. The permanent deployment requires a successful live healthcheck and restart test before acceptance.
+Stop with the same Compose options and `stop endpoint-manager`. To uninstall the service without deleting its snapshots, use `down` without `-v` after stopping it, and separately execute the documented scoped RouterOS rollback if desired. Never use `down -v` unless deliberate state destruction is intended. Restart after changing the external configuration; the pinned version will not be automatically changed. The permanent deployment passed the live healthcheck and manual restart test described below.
+
+### Verified RC3 permanent service acceptance (2026-12-09)
+- 24/24 local unit tests and successful GitHub Actions run #46 (48429214882).
+- Compose configuration validation, foreground worker stopped before permanent service startup.
+- Live HTTPS REST synchronization in lab mode, Docker health healthy, restart policy unless-stopped.
+- Manual container restart: retained API snapshot 2026113000, resumed successful synchronization with no DNS errors in the observed logs, returned to healthy.
+- One post-restart docker stats sample: 16.05 MiB memory (0.78% of the displayed 2 GiB limit), instantaneous CPU 0.00%. This is not a sustained-load benchmark.
+- Automatic recovery from an actual process crash, Docker host reboot, long-duration monitoring, coverage under restricted client traffic and production deployment are not established by this test.
+
+### Next acceptance gate: restricted-client traffic
+Keep the existing lab management interface and service separate from a new test-client segment. Use a dedicated test client and a controlled upstream/NAT path that cannot reach corporate subnets. Do not attach a second interface to a production LAN with unreviewed forwarding. Preserve the client's approved DNS configuration. Compare actual client DNS answers and connection failures against the active official and dynamic lists, test HTTPS with certificate validation, authentication, inbox, attachments and mail flow with an authorized test account. Record missing destinations, TTL expiry and allowed/denied counters without publishing credentials or personal data. Establish an unrestricted lab baseline, then compare restrictive policy; do not claim hostname enforcement from shared CDN addresses. If coverage is insufficient, keep production policy unchanged and evaluate approved DNS-response observation or application-aware filtering.
