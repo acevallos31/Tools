@@ -1,6 +1,6 @@
 # MikroTik Microsoft 365 Endpoint Tools
 
-Version 0.2.0-rc1 (lab candidate). RouterOS 7; Windows PowerShell with curl.exe.
+Version 0.2.0-rc2 (lab candidate). RouterOS 7; Windows PowerShell with curl.exe.
 
 ## Purpose
 Supplement an existing application allowlist and diagnose CDN connectivity without opening general Internet access. No site-specific addressing or credentials are included.
@@ -59,7 +59,7 @@ docker compose build
 docker compose run --rm endpoint-manager python -m unittest discover -v
 docker compose run --rm endpoint-manager
 ```
-The container uses a non-root UID, a named state volume and no published ports. It runs once and exits. To refresh automatically, schedule this last command hourly with a single-instance lock (e.g. flock on the host); do not run concurrent jobs against the same state. This refreshes the official snapshots only, not router rules. DNS needs independent refresh scheduling based on its much shorter TTL; the candidate deliberately does not provide an unattended DNS-to-router service yet.
+The container uses a non-root UID, a named state volume and no published ports. It runs once and exits. To refresh automatically, schedule this last command hourly with a single-instance lock (e.g. flock on the host); do not run concurrent jobs against the same state. This refreshes the official snapshots only, not router rules. DNS needs independent refresh scheduling based on its much shorter TTL; the rc2 worker below provides an opt-in continuous lab mode.
 
 ### Preview DNS and reconciliation
 Use the version printed by generator.py; the value below is the field-test version, not a hardcoded current version. Replace resolver placeholders with your approved resolver addresses, or omit both --resolver options to use the operating system resolver. Example native Linux commands:
@@ -75,7 +75,7 @@ Add repeated --resolver arguments to query several resolvers. Only explicitly pr
 ### Apply on isolated CHR only
 Use a CHR snapshot with no connection to production networks, an HTTPS www-ssl certificate trusted by the management host (or --ca with the issuing CA), and a dedicated lab account. Restrict management access to the lab host. RouterOS REST uses www-ssl; never enable HTTP or disable certificate validation. Use the same preview command with --apply --router https://chr.lab.example --identity CHR-LAB --user m365-lab --ca /path/to/lab-ca.pem. The password is prompted, or may be read from a protected --password-file outside Git. Explicitly confirm the router identity. Never enable these services on a production device just for this test.
 
-Only M365_LAB_<scope>_<version>_<service>_TCP<port>_API/DNS lists are written; no firewall rules, routes, services or DHCP/DNS configuration are edited. The tool never activates these lists. API entries persist; observed DNS entries get a remaining TTL at write time with a safety margin; already expired observations are skipped. Existing DNS entries are not extended and may expire before a subsequent run. Very short TTLs and REST latency can make coverage incomplete. Run one instance at a time. Repeated runs skip existing entries, retain older versions and do not delete unrelated data. DNS errors block apply. Rollback on failure is compensating cleanup of acknowledged additions, not a transaction: inspect the lists after a lost connection/response. Manual rollback removes only tagged entries in the exact scope and version:
+Only M365_LAB_<scope>_<version>_<service>_TCP<port>_API/DNS lists are written; no firewall rules, routes, services or DHCP/DNS configuration are edited. The tool never activates these lists. API entries persist; observed DNS entries get a remaining TTL at write time with a safety margin; already expired observations are skipped. Existing DNS entries are not extended by default; rc2 adds opt-in renewal from fresh observations. Very short TTLs and REST latency can make coverage incomplete. Run one instance at a time. Repeated runs skip existing entries, retain older versions and do not delete unrelated data. DNS errors block apply. Rollback on failure is compensating cleanup of acknowledged additions, not a transaction: inspect the lists after a lost connection/response. Manual rollback removes only tagged entries in the exact scope and version:
 ```bash
 python3 lab_sync.py --rollback --version "$VERSION" --scope CHR \
     --router https://chr.lab.example --identity CHR-LAB --user m365-lab --ca /path/to/lab-ca.pem
@@ -91,3 +91,23 @@ Before rollback ensure no test rule references the affected lists. Prior snapsho
 6. Confirm real application behavior and plan source/port-scoped rules separately. Production deployment, multi-router rollout, full protocol coverage and continuous client-DNS learning remain out of scope of this candidate.
 
 CI uses GitHub-hosted runners, not the corporate LAN. The public repo must not host an internal self-hosted runner with access to secrets or devices. The REST integration is tested with simulated router behavior until an actual isolated CHR passes the acceptance checklist.
+
+## 0.2.0-rc2: continuous lab worker
+The Docker field test of rc1 passed 15/15 unit tests, live API download, unchanged-version caching and real DNS queries with three different resolvers. The observed TTLs ranged from 4 to 20 seconds. No customer identifiers or raw logs are included.
+
+The worker runs continuously, checks the Microsoft API hourly, retains new version snapshots for review, and keeps the explicitly approved version pinned. It never switches active firewall rules. DNS polling is independent of API polling. The interval is a best effort, not a deadline; slow DNS or REST requests may exceed it. No DNS answer or stale observation is intentionally renewed. Fresh matching answers may extend an owned entry via RouterOS REST PATCH; actual timeout mutability and expiry races must be validated on CHR. A failed DNS cycle skips writes, expired entries are not recreated without a fresh observation, and previous official snapshots are retained. On API check failure the worker skips that cycle and may resume using the explicitly pinned snapshot on subsequent cycles; logs indicate failure. Do not treat an old pinned version as current.
+
+Preview a single cycle (read-only, no router):
+```bash
+docker compose run --rm endpoint-manager python worker.py \
+  --state /state --version 2026113000 --scope CHR \
+  --host res.public.onecdn.static.microsoft \
+  --host browser.events.data.microsoft.com --once
+```
+Use the actual version generated in your state directory. To observe continuously omit --once; stop with Ctrl+C. Add repeated --resolver arguments for approved DNS servers. Use --interval 3 for initial lab tests, then tune based on DNS policy, load and measured latency. Do not query external DNS to bypass enterprise policy. Docker's resolver may not match site DNS.
+
+For unattended lab writes only, add --apply --router HTTPS_ORIGIN --identity LAB_IDENTITY --user LAB_USER --password-file /run/secrets/lab_password and --ca /path/to/ca.pem if needed. Mount the files read-only outside Git and grant only the container UID read access. The worker checks identity each cycle and only writes to its scoped lab lists. No automatic active rule deployment, old-version deletion or production synchronization is implemented. A scope/version rollback must be performed after stopping the worker. Rollback after a failed cycle compensates acknowledged additions, not successful lease renewals. This is not a transaction. The worker holds an exclusive Linux file lock; stop it before running other state-mutating commands manually.
+
+Even continuous polling cannot guarantee DNS answers seen by every client, especially CDN geo-routing, policy-specific answers, and TTL shorter than network latency. Before production use, evaluate direct observation of approved client DNS responses or an application-aware firewall/proxy. Shared IPs are not proof of service identity. Do not increase TTL artificially to hide coverage gaps.
+
+References: https://learn.microsoft.com/microsoft-365/enterprise/microsoft-365-ip-web-service and https://help.mikrotik.com/docs/spaces/ROS/pages/47579162/REST%20API.
