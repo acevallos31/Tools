@@ -138,7 +138,7 @@ def reconcile(router, plan, version, scope, clock=time.time, renew=False):
             if k in existing:
                 raise ValueError("Duplicate lab entries; review manually")
             existing[k] = row
-    added, skipped, expired, refreshed = [], 0, 0
+    added, skipped, expired, refreshed = [], 0, 0, 0
     try:
         for item in sorted(plan, key=lambda x: "expires_at" not in x):
             k = key(item)
