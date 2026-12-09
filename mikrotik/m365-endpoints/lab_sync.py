@@ -8,6 +8,7 @@ import json
 import re
 import ssl
 import time
+import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit, quote
 from urllib.request import Request, build_opener, HTTPSHandler, HTTPRedirectHandler
@@ -73,7 +74,7 @@ def build_plan(records, version, scope, hosts=(), resolvers=(), query=observe, c
                     for row in matches:
                         for port in {80,443} & ports(row.get("tcpPorts")):
                             put(row, port, address, started + ttl)
-            except (ValueError, OSError, __import__("subprocess").SubprocessError) as exc:
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 errors.append({"host":host,"resolver":resolver,"error":str(exc)})
     if not result or len(result) > MAX_ENTRIES:
         raise ValueError("Empty plan or entry limit exceeded")
@@ -107,6 +108,10 @@ class Router:
         return self.request("GET", MENU)
     def add(self, payload):
         return self.request("PUT", MENU, payload)
+    def refresh(self, ident, timeout):
+        if not re.fullmatch(r"\*[A-Fa-f0-9]+", ident):
+            raise ValueError("Invalid RouterOS record ID")
+        return self.request("PATCH", MENU+"/"+quote(ident,safe=""), {"timeout":timeout})
     def delete(self, ident):
         if not re.fullmatch(r"\*[A-Fa-f0-9]+", ident):
             raise ValueError("Invalid RouterOS record ID")
@@ -115,7 +120,14 @@ class Router:
 def key(row):
     return (row["list"], public_net(row["address"]))
 
-def reconcile(router, plan, version, scope, clock=time.time):
+def timeout_seconds(value):
+    value = str(value or "")
+    match = re.fullmatch(r"(?:(\d+)w)?(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", value)
+    if not match or not value:
+        raise ValueError("Unexpected timeout format")
+    return sum(int(x or 0)*unit for x,unit in zip(match.groups(),(604800,86400,3600,60,1)))
+
+def reconcile(router, plan, version, scope, clock=time.time, renew=False):
     prefix = namespace(version, scope)
     existing = {}
     for row in router.list():
@@ -126,7 +138,7 @@ def reconcile(router, plan, version, scope, clock=time.time):
             if k in existing:
                 raise ValueError("Duplicate lab entries; review manually")
             existing[k] = row
-    added, skipped, expired = [], 0, 0
+    added, skipped, expired, refreshed = [], 0, 0
     try:
         for item in sorted(plan, key=lambda x: "expires_at" not in x):
             k = key(item)
@@ -140,7 +152,15 @@ def reconcile(router, plan, version, scope, clock=time.time):
                     continue
                 payload["timeout"] = f"{remaining}s"
             if k in existing:
-                # Do not extend a previous DNS observation's timeout.
+                if renew and "expires_at" in item:
+                    row = existing[k]
+                    if row.get("comment") != payload["comment"]:
+                        raise ValueError("DNS ownership mismatch")
+                    previous = timeout_seconds(row.get("timeout"))
+                    if remaining > previous + 1:
+                        router.refresh(row[".id"], payload["timeout"])
+                        refreshed += 1
+                        continue
                 skipped += 1
                 continue
             response = router.add(payload)
@@ -159,7 +179,7 @@ def reconcile(router, plan, version, scope, clock=time.time):
         except Exception as exc:
             print("Compensating cleanup incomplete:",exc)
         raise
-    return {"added":len(added),"existing":skipped,"expired":expired}
+    return {"added":len(added),"existing":skipped,"expired":expired,"refreshed":refreshed}
 
 def rollback(router, version, scope):
     prefix = namespace(version, scope)
@@ -182,6 +202,7 @@ def main():
     p.add_argument("--user",default="m365-lab")
     p.add_argument("--ca")
     p.add_argument("--password-file",type=Path)
+    p.add_argument("--renew",action="store_true",help="Renew observed DNS entries in lab only")
     mode=p.add_mutually_exclusive_group()
     mode.add_argument("--apply",action="store_true")
     mode.add_argument("--rollback",action="store_true")
@@ -207,7 +228,7 @@ def main():
     if a.rollback:
         print("Removed:",rollback(router,a.version,a.scope))
     else:
-        print(json.dumps(reconcile(router,plan,a.version,a.scope)))
+        print(json.dumps(reconcile(router,plan,a.version,a.scope,renew=a.renew)))
     return 0
 
 if __name__=="__main__":
