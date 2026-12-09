@@ -6,7 +6,7 @@ import json
 import signal
 import time
 from pathlib import Path
-from generator import AREAS, run
+from generator import AREAS, run, atomic_write
 from lab_sync import Router, build_plan, reconcile, namespace
 
 def cycle(records, version, scope, hosts, resolvers, router=None, planner=build_plan):
@@ -32,6 +32,7 @@ def main():
     p.add_argument("--resolver",action="append",default=[])
     p.add_argument("--interval",type=float,default=3)
     p.add_argument("--once",action="store_true")
+    p.add_argument("--health-file",type=Path)
     p.add_argument("--apply",action="store_true")
     p.add_argument("--router")
     p.add_argument("--identity")
@@ -39,6 +40,11 @@ def main():
     p.add_argument("--ca")
     p.add_argument("--password-file",type=Path)
     a=p.parse_args()
+    def report(result):
+        result.setdefault("timestamp",int(time.time()))
+        if a.health_file:
+            atomic_write(a.health_file,json.dumps(result))
+        print(json.dumps(result),flush=True)
     namespace(a.version,a.scope)
     if not 2<=a.interval<=300:
         p.error("Interval must be 2-300 seconds")
@@ -71,7 +77,7 @@ def main():
                 try:
                     run(a.state,areas)
                 except Exception as exc:
-                    print(json.dumps({"status":"api_check_failed","error":str(exc)}),flush=True)
+                    report({"status":"api_check_failed","error":str(exc)})
                     if a.once:
                         return 1
                     # No writes on this failed cycle.
@@ -81,11 +87,11 @@ def main():
                 if router is not None and router.identity()!=a.identity:
                     raise ValueError("Router identity mismatch")
                 result=cycle(records,a.version,a.scope,a.host,a.resolver,router)
-                print(json.dumps(result),flush=True)
+                report(result)
                 if a.once:
                     return int(result["status"]=="dns_error_no_write")
             except Exception as exc:
-                print(json.dumps({"status":"cycle_failed","error":str(exc)}),flush=True)
+                report({"status":"cycle_failed","error":str(exc)})
                 if a.once:
                     return 1
             # No catch-up bursts; the cycle may exceed the interval.
