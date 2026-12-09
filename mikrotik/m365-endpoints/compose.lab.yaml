@@ -1,0 +1,20 @@
+services:
+  endpoint-manager:
+    restart: unless-stopped
+    command: ["python", "service.py", "/run/lab-config.json"]
+    volumes:
+      - ${M365_CONFIG_FILE:?Set M365_CONFIG_FILE}:/run/lab-config.json:ro
+      - ${M365_CA_FILE:?Set M365_CA_FILE}:/run/lab-ca.crt:ro
+      - ${M365_PASSWORD_FILE:?Set M365_PASSWORD_FILE}:/run/lab-password:ro
+    stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "service.py", "health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
