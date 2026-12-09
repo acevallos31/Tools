@@ -41,5 +41,10 @@ jobs:
         with:
           persist-credentials: false
       - run: docker compose config
+      - run: docker compose -f compose.yaml -f compose.lab.yaml config --quiet
+        env:
+          M365_CONFIG_FILE: /tmp/example-config.json
+          M365_CA_FILE: /tmp/example-ca.crt
+          M365_PASSWORD_FILE: /tmp/example-password
       - run: docker compose build
       - run: docker compose run --rm endpoint-manager python -m unittest discover -v
