@@ -1,0 +1,32 @@
+name: M365 endpoint tools CI
+on:
+  push:
+    paths:
+      - 'mikrotik/m365-endpoints/**'
+      - '.github/workflows/m365-tests.yml'
+  pull_request:
+    paths:
+      - 'mikrotik/m365-endpoints/**'
+      - '.github/workflows/m365-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ['3.11', '3.12', '3.13']
+    defaults:
+      run:
+        working-directory: mikrotik/m365-endpoints
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m compileall -q .
+      - run: python -m unittest discover -v
