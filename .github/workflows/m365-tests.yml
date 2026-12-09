@@ -30,3 +30,16 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m compileall -q .
       - run: python -m unittest discover -v
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mikrotik/m365-endpoints
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker compose config
+      - run: docker compose build
+      - run: docker compose run --rm endpoint-manager python -m unittest discover -v
