@@ -1,6 +1,6 @@
 # MikroTik Microsoft 365 Endpoint Tools
 
-Version 0.1.0 (experimental). RouterOS 7; Windows PowerShell with curl.exe.
+Version 0.2.0-rc1 (lab candidate). RouterOS 7; Windows PowerShell with curl.exe.
 
 ## Purpose
 Supplement an existing application allowlist and diagnose CDN connectivity without opening general Internet access. No site-specific addressing or credentials are included.
@@ -33,7 +33,7 @@ Microsoft's public endpoint web service supports /version and /endpoints for Wor
 Manual predecessor used during troubleshooting; this packaged revision has not been executed on RouterOS or Windows. Test on a lab router before enabling changes in production.
 
 ## API probe and field validation (2026-12-09)
-Run `probe-api.rsc` manually after replacing its UUID placeholder with a persistent installation-specific UUID. This is a read-only diagnostic, not a scheduler. A RouterOS 7.24.6 RB2011 field test of the two constituent queries succeeded with TLS validation: Worldwide version 2026113000, Exchange plus Common, 50 records, 22,740 bytes. The version endpoint returned an object, not an array. The combined packaged probe has not yet been run. The response included required URL-only records 69, 184 and 193, so IP-only synchronization is insufficient. Do not publish raw customer logs. Router-originated DNS/NTP over policy-based IPsec may require specific routes with a protected local preferred source; verify failover and retain leak prevention. Different corporate resolvers can return different CDN addresses even within the same DNS service. Do not change DNS provider or DHCP merely to accommodate the allowlist. The fetch user-output size limit must be considered before expanding service areas. Automatic synchronization remains unimplemented.
+Run `probe-api.rsc` manually after replacing its UUID placeholder with a persistent installation-specific UUID. This is a read-only diagnostic, not a scheduler. A RouterOS 7.24.6 RB2011 field test of the two constituent queries succeeded with TLS validation: Worldwide version 2026113000, Exchange plus Common, 50 records, 22,740 bytes. The version endpoint returned an object, not an array. The combined packaged probe has not yet been run. The response included required URL-only records 69, 184 and 193, so IP-only synchronization is insufficient. Do not publish raw customer logs. Router-originated DNS/NTP over policy-based IPsec may require specific routes with a protected local preferred source; verify failover and retain leak prevention. Different corporate resolvers can return different CDN addresses even within the same DNS service. Do not change DNS provider or DHCP merely to accommodate the allowlist. The fetch user-output size limit must be considered before expanding service areas. The original probe is read-only; see lab synchronization below.
 
 ## Central generator (experimental)
 Python 3.11+; standard library only. Run on a central host, not on a low-memory router.
@@ -42,4 +42,52 @@ Python 3.11+; standard library only. Run on a central host, not on a low-memory 
 python3 -m unittest -v test_generator
 python3 generator.py --state ./m365-state --areas Exchange
 ```
-For all workloads use `--areas Exchange SharePoint Skype`. Keep the state directory private and persistent; it holds the installation UUID and versioned snapshots. Do not commit it. Schedule at most hourly after validation, with a single process per state directory. The generator downloads endpoints only for uncached versions and checks the version again before saving. It creates stage.rsc and review.json, retains previous snapshots, and never connects to a router. Stage lists separate required public IPv4 ranges by service and TCP 80 or 443; other ports, IPv6, exact domains and wildcard domains are retained in review.json only. The output is for review and isolated lab import only; it is not an idempotent import, does not remove old entries and must not be attached to production rules without approval. No automatic DNS collection or router deployment is implemented. Unit tests are supplied but execution has not been verified. Run them locally before use. Same-resolver DNS queries may still return different CDN IPs; preserve corporate DNS policies.
+For all workloads use `--areas Exchange SharePoint Skype`. Keep the state directory private and persistent; it holds the installation UUID and versioned snapshots. Do not commit it. Schedule at most hourly after validation, with a single process per state directory. The generator downloads endpoints only for uncached versions and checks the version again before saving. It creates stage.rsc and review.json, retains previous snapshots, and never connects to a router. Stage lists separate required public IPv4 ranges by service and TCP 80 or 443; other ports, IPv6, exact domains and wildcard domains are retained in review.json only. The generated stage.rsc now skips existing list/address pairs; use a fresh state directory to regenerate older cached files. It does not remove old versions or modify firewall rules. Use lab_sync.py for DNS observations, scoped reconciliation and rollback. Run unit tests locally before use. Same-resolver DNS queries may still return different CDN IPs; preserve corporate DNS policies.
+
+## 0.2.0-rc1: isolated lab workflow
+This release is a candidate, not a production deployment. It supports IPv4 and TCP 80/443 only. Other ports (including QUIC/UDP 443), IPv6, optional records and URL patterns remain in review.json. IP-based rules cannot identify the hostname on shared CDNs.
+
+### Run on Linux or Docker
+Install Python 3.11+ and dnsutils (dig). From this directory:
+```bash
+python3 -m unittest discover -v
+python3 generator.py --state ./m365-state --areas Exchange
+```
+Docker:
+```bash
+docker compose build
+docker compose run --rm endpoint-manager python -m unittest discover -v
+docker compose run --rm endpoint-manager
+```
+The container uses a non-root UID, a named state volume and no published ports. It runs once and exits. To refresh automatically, schedule this last command hourly with a single-instance lock (e.g. flock on the host); do not run concurrent jobs against the same state. This refreshes the official snapshots only, not router rules. DNS needs independent refresh scheduling based on its much shorter TTL; the candidate deliberately does not provide an unattended DNS-to-router service yet.
+
+### Preview DNS and reconciliation
+Use the version printed by generator.py; the value below is the field-test version, not a hardcoded current version. Replace resolver placeholders with your approved resolver addresses, or omit both --resolver options to use the operating system resolver. Example native Linux commands:
+```bash
+VERSION=2026113000
+python3 lab_sync.py --review "m365-state/Exchange/$VERSION/review.json" \
+    --version "$VERSION" --scope CHR \
+    --host res.public.onecdn.static.microsoft \
+    --host browser.events.data.microsoft.com
+```
+Add repeated --resolver arguments to query several resolvers. Only explicitly provided FQDNs matching required Microsoft API records are resolved; wildcard suffixes are never expanded or scanned. All public A records in the observed CNAME chain are considered, TTL is constrained by that chain, and no fallback to a public resolver occurs. A DNS policy may return a public block-page IP; these observations require review and cannot independently certify legitimate Microsoft ownership. Query results are a sample, not a complete view of all client responses. Do not redirect client DNS or change Umbrella identification.
+
+### Apply on isolated CHR only
+Use a CHR snapshot with no connection to production networks, an HTTPS www-ssl certificate trusted by the management host (or --ca with the issuing CA), and a dedicated lab account. Restrict management access to the lab host. RouterOS REST uses www-ssl; never enable HTTP or disable certificate validation. Use the same preview command with --apply --router https://chr.lab.example --identity CHR-LAB --user m365-lab --ca /path/to/lab-ca.pem. The password is prompted, or may be read from a protected --password-file outside Git. Explicitly confirm the router identity. Never enable these services on a production device just for this test.
+
+Only M365_LAB_<scope>_<version>_<service>_TCP<port>_API/DNS lists are written; no firewall rules, routes, services or DHCP/DNS configuration are edited. The tool never activates these lists. API entries persist; observed DNS entries get a remaining TTL at write time with a safety margin; already expired observations are skipped. Existing DNS entries are not extended and may expire before a subsequent run. Very short TTLs and REST latency can make coverage incomplete. Run one instance at a time. Repeated runs skip existing entries, retain older versions and do not delete unrelated data. DNS errors block apply. Rollback on failure is compensating cleanup of acknowledged additions, not a transaction: inspect the lists after a lost connection/response. Manual rollback removes only tagged entries in the exact scope and version:
+```bash
+python3 lab_sync.py --rollback --version "$VERSION" --scope CHR \
+    --router https://chr.lab.example --identity CHR-LAB --user m365-lab --ca /path/to/lab-ca.pem
+```
+Before rollback ensure no test rule references the affected lists. Prior snapshots remain available for manual selection; no automatic rule switching is implemented.
+
+### Lab acceptance checklist
+1. Verify Python tests and container build. Generate live API snapshot and inspect review.json.
+2. Preview DNS with two approved resolvers; compare A records, CNAME and TTL with dig.
+3. Apply only to CHR, inspect /ip firewall address-list print detail where list~"M365_LAB_". Verify production-like manual test entries remain unchanged.
+4. Repeat apply; API entries must not duplicate. DNS may reappear after expiration; verify expiration with short TTLs.
+5. Test failure compensation and explicit rollback, verify other lists remain intact.
+6. Confirm real application behavior and plan source/port-scoped rules separately. Production deployment, multi-router rollout, full protocol coverage and continuous client-DNS learning remain out of scope of this candidate.
+
+CI uses GitHub-hosted runners, not the corporate LAN. The public repo must not host an internal self-hosted runner with access to secrets or devices. The REST integration is tested with simulated router behavior until an actual isolated CHR passes the acceptance checklist.
