@@ -1,6 +1,6 @@
 # MikroTik Microsoft 365 Endpoint Tools
 
-Version 0.2.0-rc2 (lab candidate). RouterOS 7; Windows PowerShell with curl.exe.
+Version 0.2.0-rc3 (persistent lab deployment candidate). RouterOS 7; Windows PowerShell with curl.exe.
 
 ## Purpose
 Supplement an existing application allowlist and diagnose CDN connectivity without opening general Internet access. No site-specific addressing or credentials are included.
@@ -30,7 +30,7 @@ Microsoft's public endpoint web service supports /version and /endpoints for Wor
 - https://manual.mikrotik.com/docs/firewall-and-quality-of-service/firewall/address-lists/
 
 ## Validation status
-Manual predecessor used during troubleshooting; this packaged revision has not been executed on RouterOS or Windows. Test on a lab router before enabling changes in production.
+The rc2 synchronizer was validated against RouterOS CHR 7.24.8 in an isolated lab (see evidence below). The Windows diagnostics and production firewall policy have not been validated. RC3 packaging requires its own acceptance test.
 
 ## API probe and field validation (2026-12-09)
 Run `probe-api.rsc` manually after replacing its UUID placeholder with a persistent installation-specific UUID. This is a read-only diagnostic, not a scheduler. A RouterOS 7.24.6 RB2011 field test of the two constituent queries succeeded with TLS validation: Worldwide version 2026113000, Exchange plus Common, 50 records, 22,740 bytes. The version endpoint returned an object, not an array. The combined packaged probe has not yet been run. The response included required URL-only records 69, 184 and 193, so IP-only synchronization is insufficient. Do not publish raw customer logs. Router-originated DNS/NTP over policy-based IPsec may require specific routes with a protected local preferred source; verify failover and retain leak prevention. Different corporate resolvers can return different CDN addresses even within the same DNS service. Do not change DNS provider or DHCP merely to accommodate the allowlist. The fetch user-output size limit must be considered before expanding service areas. The original probe is read-only; see lab synchronization below.
@@ -90,7 +90,7 @@ Before rollback ensure no test rule references the affected lists. Prior snapsho
 5. Test failure compensation and explicit rollback, verify other lists remain intact.
 6. Confirm real application behavior and plan source/port-scoped rules separately. Production deployment, multi-router rollout, full protocol coverage and continuous client-DNS learning remain out of scope of this candidate.
 
-CI uses GitHub-hosted runners, not the corporate LAN. The public repo must not host an internal self-hosted runner with access to secrets or devices. The REST integration is tested with simulated router behavior until an actual isolated CHR passes the acceptance checklist.
+CI uses GitHub-hosted runners, not the corporate LAN. The public repo must not host an internal self-hosted runner with access to secrets or devices. REST synchronization has passed the isolated CHR tests below; failure compensation is still simulated and application-level coverage is not yet established.
 
 ## 0.2.0-rc2: continuous lab worker
 The Docker field test of rc1 passed 15/15 unit tests, live API download, unchanged-version caching and real DNS queries with three different resolvers. The observed TTLs ranged from 4 to 20 seconds. No customer identifiers or raw logs are included.
@@ -111,3 +111,37 @@ For unattended lab writes only, add --apply --router HTTPS_ORIGIN --identity LAB
 Even continuous polling cannot guarantee DNS answers seen by every client, especially CDN geo-routing, policy-specific answers, and TTL shorter than network latency. Before production use, evaluate direct observation of approved client DNS responses or an application-aware firewall/proxy. Shared IPs are not proof of service identity. Do not increase TTL artificially to hide coverage gaps.
 
 References: https://learn.microsoft.com/microsoft-365/enterprise/microsoft-365-ip-web-service and https://help.mikrotik.com/docs/spaces/ROS/pages/47579162/REST%20API.
+
+## 0.2.0-rc3: persistent lab service
+
+### Verified RC2 lab results (2026-12-09)
+- 20/20 unit tests and successful GitHub-hosted CI.
+- Linux Docker host: live API version retrieval, version caching, DNS resolution with three resolvers, continuous preview.
+- RouterOS CHR 7.24.8: trusted private CA, HTTPS REST identity authentication, 45 official IPv4/port entries written, second import added 0 and preserved 45.
+- Continuous lab synchronization: successful DNS additions and timeout refresh operations; 21–54 dynamic entries in 12 samples, official entries stayed at 45. A single CHR CPU sample was 7%; this is not a production hardware benchmark.
+- Separate TTLTEST scope: 51 additions (45 API and 6 DNS); 6 temporary entries expired without worker renewal; 45 static entries remained.
+- Scoped rollback returned Removed: 45. TTLTEST count became 0; primary scope retained 45 API and 35 DNS entries at the verification instant.
+- These results establish address-list management, not Outlook connectivity, comprehensive DNS coverage or automatic firewall policy deployment. Raw customer logs and credentials are not published.
+
+### Configure and start
+Use the existing base Compose project and state volume. Copy lab-config.example.json outside the repository and set the actual reviewed version, hosts, optional approved resolvers, HTTPS origin, identity and scope. Default apply is false. For lab writes only set apply to true after verification. Do not store passwords in JSON. Prepare a public CA certificate and password file readable by UID 10001; protect the host secret directory. Set these three variables in an external Compose environment file:
+```dotenv
+M365_CONFIG_FILE=/path/to/lab-config.json
+M365_CA_FILE=/path/to/lab-ca.crt
+M365_PASSWORD_FILE=/path/to/rest-password
+```
+The YAML override uses the same service and persistent state as the base file, with restart unless-stopped, a 45-second stop grace period, and three 10 MB log files. The config is JSON (standard library; no extra YAML parser). Docker health checks the latest successful cycle is no older than 60 seconds; it does not verify client traffic or that all TTLs are covered. Docker does not restart a running unhealthy container automatically; investigate via logs. All three mount paths must exist, even for preview. Never expose ports.
+
+From this repository directory:
+```bash
+docker compose build
+docker compose run --rm endpoint-manager python -m unittest discover -v
+docker compose --env-file /path/to/lab.env -f compose.yaml -f compose.lab.yaml config --quiet
+```
+Stop the previous foreground worker (Ctrl+C) only after tests pass and immediately before starting the permanent worker. Do not run two workers sharing the same state volume. No state deletion is needed.
+```bash
+docker compose --env-file /path/to/lab.env -f compose.yaml -f compose.lab.yaml up -d
+docker compose --env-file /path/to/lab.env -f compose.yaml -f compose.lab.yaml ps
+docker compose --env-file /path/to/lab.env -f compose.yaml -f compose.lab.yaml logs --tail 20
+```
+Stop with the same Compose options and `stop endpoint-manager`. To uninstall the service without deleting its snapshots, use `down` without `-v` after stopping it, and separately execute the documented scoped RouterOS rollback if desired. Never use `down -v` unless deliberate state destruction is intended. Restart after changing the external configuration; the pinned version will not be automatically changed. The permanent deployment requires a successful live healthcheck and restart test before acceptance.
