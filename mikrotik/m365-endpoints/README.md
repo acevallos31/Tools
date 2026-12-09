@@ -34,3 +34,12 @@ Manual predecessor used during troubleshooting; this packaged revision has not b
 
 ## API probe and field validation (2026-12-09)
 Run `probe-api.rsc` manually after replacing its UUID placeholder with a persistent installation-specific UUID. This is a read-only diagnostic, not a scheduler. A RouterOS 7.24.6 RB2011 field test of the two constituent queries succeeded with TLS validation: Worldwide version 2026113000, Exchange plus Common, 50 records, 22,740 bytes. The version endpoint returned an object, not an array. The combined packaged probe has not yet been run. The response included required URL-only records 69, 184 and 193, so IP-only synchronization is insufficient. Do not publish raw customer logs. Router-originated DNS/NTP over policy-based IPsec may require specific routes with a protected local preferred source; verify failover and retain leak prevention. Different corporate resolvers can return different CDN addresses even within the same DNS service. Do not change DNS provider or DHCP merely to accommodate the allowlist. The fetch user-output size limit must be considered before expanding service areas. Automatic synchronization remains unimplemented.
+
+## Central generator (experimental)
+Python 3.11+; standard library only. Run on a central host, not on a low-memory router.
+
+```bash
+python3 -m unittest -v test_generator
+python3 generator.py --state ./m365-state --areas Exchange
+```
+For all workloads use `--areas Exchange SharePoint Skype`. Keep the state directory private and persistent; it holds the installation UUID and versioned snapshots. Do not commit it. Schedule at most hourly after validation, with a single process per state directory. The generator downloads endpoints only for uncached versions and checks the version again before saving. It creates stage.rsc and review.json, retains previous snapshots, and never connects to a router. Stage lists separate required public IPv4 ranges by service and TCP 80 or 443; other ports, IPv6, exact domains and wildcard domains are retained in review.json only. The output is for review and isolated lab import only; it is not an idempotent import, does not remove old entries and must not be attached to production rules without approval. No automatic DNS collection or router deployment is implemented. Unit tests are supplied but execution has not been verified. Run them locally before use. Same-resolver DNS queries may still return different CDN IPs; preserve corporate DNS policies.
