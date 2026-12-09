@@ -111,11 +111,11 @@ class Router:
     def refresh(self, ident, timeout):
         if not re.fullmatch(r"\*[A-Fa-f0-9]+", ident):
             raise ValueError("Invalid RouterOS record ID")
-        return self.request("PATCH", MENU+"/"+quote(ident,safe=""), {"timeout":timeout})
+        return self.request("PATCH", MENU+"/"+quote(ident,safe="*"), {"timeout":timeout})
     def delete(self, ident):
         if not re.fullmatch(r"\*[A-Fa-f0-9]+", ident):
             raise ValueError("Invalid RouterOS record ID")
-        return self.request("DELETE", MENU+"/"+quote(ident,safe=""))
+        return self.request("DELETE", MENU+"/"+quote(ident,safe="*"))
 
 def key(row):
     return (row["list"], public_net(row["address"]))
