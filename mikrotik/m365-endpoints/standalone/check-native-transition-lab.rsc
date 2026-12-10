@@ -14,21 +14,14 @@
     :local fid [/file find where name="m365-native-live-feed.json"]
     :if ([:len $fid] != 1) do={ :error "Missing baseline feed" }
     :local source [/file get [:pick $fid 0] contents]
-    :local old "13.107.6.152/31"
-    :local pos [:find $source $old]
-    :if ([:typeof $pos] != "num") do={ :error "Fixture prefix missing" }
-    :local finish ($pos + [:len $old])
-    :if ([:typeof [:find $source $old $finish]] = "num") do={ :error "Ambiguous fixture prefix" }
-    :local left [:pick $source 0 $pos]
-    :local right [:pick $source $finish [:len $source]]
-    :local invalid ($left . "10.0.0.0/8" . $right)
-    # Replace with an already present prefix; two unique TCP pairs disappear.
-    :local valid ($left . "13.107.18.10/31" . $right)
     :local stage do={
         :local ownerTag "M365-NATIVE-TRANSITION-TEST"
         :local listBase "M365_NATIVE_TRANSITION_TEST_"
         :local denied {{"lo"=0;"hi"=16777215};{"lo"=167772160;"hi"=184549375};{"lo"=1681915904;"hi"=1686110207};{"lo"=2130706432;"hi"=2147483647};{"lo"=2851995648;"hi"=2852061183};{"lo"=2886729728;"hi"=2887778303};{"lo"=3221225472;"hi"=3221225727};{"lo"=3221225984;"hi"=3221226239};{"lo"=3227017984;"hi"=3227018239};{"lo"=3232235520;"hi"=3232301055};{"lo"=3323068416;"hi"=3323199487};{"lo"=3325256704;"hi"=3325256959};{"lo"=3405803776;"hi"=3405804031};{"lo"=3758096384;"hi"=4026531839};{"lo"=4026531840;"hi"=4294967295}}
         :local raw $1
+        :local replacement $2
+        :local replacedCount 0
+        :if (($replacement != "10.0.0.0/8") && ($replacement != "13.107.18.10/31")) do={ :error "Unexpected fixture replacement" }
         :local bytes [:len $raw]
         :if (($bytes < 2) || ($bytes > 58000)) do={ :error "Unsupported snapshot size" }
         :local records [:deserialize from=json value=$raw options=json.no-string-conversion]
@@ -76,6 +69,18 @@
                     }
                 }
                 :foreach fqdn in=($row->"urls") do={ :set urlCount ($urlCount + 1) }
+                # Mutate only decoded IP-array elements, including repeated references.
+                # The original catalog and manifest are never written.
+                :local ips ($row->"ips")
+                :if ([:typeof $ips] = "array") do={
+                    :foreach idx,net in=$ips do={
+                        :if ($net = "13.107.6.152/31") do={
+                            :set ($ips->$idx) $replacement
+                            :set replacedCount ($replacedCount + 1)
+                        }
+                    }
+                    :set ($row->"ips") $ips
+                }
                 :foreach net in=($row->"ips") do={
                     :local addr [:tostr $net]
                     :if ([:typeof [:find $addr ":"]] = "num") do={
@@ -135,6 +140,8 @@
         :foreach group,count in=$counts do={
             :if ($count < 1) do={ :error ("Empty expected group: " . $group) }
         }
+        :if ($replacedCount < 1) do={ :error "Fixture prefix not found in required IP arrays" }
+        :put ("FIXTURE REPLACEMENTS=" . $replacedCount)
         :if ($total != 43) do={ :error "Unexpected synthetic candidate count" }
         # Check every existing entry in the four reserved namespaces before any writes.
         :foreach group,count in=$counts do={
@@ -185,17 +192,17 @@
     :onerror err in={
         :local rejected false
         :onerror bad in={
-            :local ignored [$stage $invalid]
+            :local ignored [$stage $source "10.0.0.0/8"]
         } do={
             :put ("EXPECTED REJECTION: " . $bad)
             :if ([:typeof [:find [:tostr $bad] "Special-use prefix rejected: 10.0.0.0/8"]] = "num") do={ :set rejected true }
         }
         :if ((!$rejected) || ([:len [/ip firewall address-list find where list~"^M365_NATIVE_TRANSITION_TEST_"]] != 0)) do={ :error "Invalid feed rejection failed" }
         :put "PASS INVALID_CANDIDATE_NO_WRITE"
-        :local first [$stage $valid]
+        :local first [$stage $source "13.107.18.10/31"]
         :if ((($first->"added") != 43) || (($first->"existing") != 0) || (($first->"total") != 43)) do={ :error "First stage mismatch" }
         :put "PASS SYNTHETIC_CANDIDATE added=43"
-        :local again [$stage $valid]
+        :local again [$stage $source "13.107.18.10/31"]
         :if ((($again->"added") != 0) || (($again->"existing") != 43) || (($again->"total") != 43)) do={ :error "Repeat stage mismatch" }
         :put "PASS CANDIDATE_IDEMPOTENCE"
         /import file-name=native-state-check-lab.rsc
