@@ -25,6 +25,12 @@ api=$(python3 -c 'import ipaddress,socket; a=sorted({x[4][0] for x in socket.get
 ip -4 route get "$api" | grep -q ' dev eth0 ' || { echo "Unexpected API route"; exit 1; }
 curl -4 --noproxy '*' --resolve "endpoints.office.com:443:$api" -fsSI --connect-timeout 5 --max-time 15 https://endpoints.office.com/ >/dev/null
 echo "Verified HTTPS endpoint: $api"
+worker=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' m365-endpoints-endpoint-manager-1)
+worker=$(python3 -c 'import ipaddress,sys; a=sys.argv[1].split(); assert len(a)==1; ip=ipaddress.IPv4Address(a[0]); assert ip.is_private and not ip.is_loopback and not ip.is_unspecified; print(ip)' "$worker")
+worker_if=$(ip -4 route get "$worker" | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}')
+[[ $worker_if =~ ^(br-[0-9a-f]{12}|docker0)$ ]] || { echo "Unexpected worker network"; exit 1; }
+docker exec m365-endpoints-endpoint-manager-1 python service.py health || { echo "Managed worker not healthy; investigate before testing"; exit 1; }
+echo "Preserving existing managed REST path via $worker_if ($worker)"
 install -d -m 700 /root/chr-lab
 idfile=/root/chr-lab/m365-native-client-id.txt
 if [[ ! -e "$idfile" ]]; then
@@ -57,13 +63,21 @@ iptables -w -N "$chain"
 owned=1
 iptables -w -A "$chain" -i eth1 -o eth0 -s 192.168.250.1/32 -d "$api/32" -p tcp --dport 443 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
 iptables -w -A "$chain" -i eth0 -o eth1 -s "$api/32" -d 192.168.250.1/32 -p tcp --sport 443 -m conntrack --ctstate ESTABLISHED -j ACCEPT
+# Return only the existing managed REST flow to Docker's normal policy.
+iptables -w -A "$chain" -i "$worker_if" -o eth1 -s "$worker/32" -d 192.168.250.1/32 -p tcp --dport 443 -m conntrack --ctstate NEW,ESTABLISHED -j RETURN
+iptables -w -A "$chain" -i eth1 -o "$worker_if" -s 192.168.250.1/32 -d "$worker/32" -p tcp --sport 443 -m conntrack --ctstate ESTABLISHED -j RETURN
 iptables -w -A "$chain" -j DROP
 iptables -w -I DOCKER-USER 1 -i eth1 -j "$chain"
 iptables -w -I DOCKER-USER 1 -o eth1 -j "$chain"
 iptables -w -t nat -I POSTROUTING 1 -o eth0 -s 192.168.250.1/32 -d "$api/32" -p tcp --dport 443 -m comment --comment "$tag" -j MASQUERADE
 echo "Temporary forwarding restricted to lab interface and $api:443."
 rc=0
-timeout 120s ssh -o ConnectTimeout=5 admin@192.168.250.1 '/import file-name=native-egress-lab.rsc' || rc=$?
+echo "Starting interactive SSH probe; enter the CHR password when prompted."
+timeout --foreground --kill-after=10s 120s ssh -o ConnectTimeout=5 admin@192.168.250.1 '/import file-name=native-egress-lab.rsc' | tee "$tmp/probe.log" || rc=$?
+if [[ $rc == 0 ]] && ! grep -q '^LIVE API VERSION=' "$tmp/probe.log"; then
+    echo "No successful version result; probe not accepted"
+    rc=1
+fi
 iptables -w -L "$chain" -nvx
 echo "SSH result: $rc"
 echo "If interrupted, inspect CHR for remaining routes/static DNS tagged $tag."
