@@ -1,0 +1,19 @@
+{
+  "version": "2026113000",
+  "areas": [
+    "Exchange"
+  ],
+  "scope": "CHR",
+  "hosts": [
+    "outlook.cloud.microsoft",
+    "res.public.onecdn.static.microsoft",
+    "browser.pipe.aria.microsoft.com",
+    "browser.events.data.microsoft.com"
+  ],
+  "resolvers": [],
+  "interval": 3,
+  "apply": false,
+  "router": "https://chr.lab.example",
+  "identity": "CHR-LAB",
+  "user": "m365-lab"
+}

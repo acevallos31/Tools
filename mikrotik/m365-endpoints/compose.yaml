@@ -1,0 +1,14 @@
+services:
+  endpoint-manager:
+    build: .
+    volumes:
+      - m365-state:/state
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  m365-state:

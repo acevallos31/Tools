@@ -1,0 +1,50 @@
+name: M365 endpoint tools CI
+on:
+  push:
+    paths:
+      - 'mikrotik/m365-endpoints/**'
+      - '.github/workflows/m365-tests.yml'
+  pull_request:
+    paths:
+      - 'mikrotik/m365-endpoints/**'
+      - '.github/workflows/m365-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ['3.11', '3.12', '3.13']
+    defaults:
+      run:
+        working-directory: mikrotik/m365-endpoints
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m compileall -q .
+      - run: python -m unittest discover -v
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mikrotik/m365-endpoints
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker compose config
+      - run: docker compose -f compose.yaml -f compose.lab.yaml config --quiet
+        env:
+          M365_CONFIG_FILE: /tmp/example-config.json
+          M365_CA_FILE: /tmp/example-ca.crt
+          M365_PASSWORD_FILE: /tmp/example-password
+      - run: docker compose build
+      - run: docker compose run --rm endpoint-manager python -m unittest discover -v

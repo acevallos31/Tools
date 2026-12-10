@@ -1,0 +1,7 @@
+m365-state/
+__pycache__/
+*.pyc
+.env
+*.pem
+*.key
+*.rsc.tmp
