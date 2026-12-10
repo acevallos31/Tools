@@ -14,7 +14,7 @@
     :local bytes [/file get $fid size]
     :if (($bytes < 2) || ($bytes > 58000)) do={ :error "Unsupported snapshot size" }
     :local raw [/file get $fid contents]
-    :if ([:len $raw] != $bytes) do={ :error "Incomplete snapshot read" }
+    :if ([:len $raw] != $bytes) do={ :error ("Incomplete snapshot read expected=" . $bytes . " actual=" . [:len $raw] . " type=" . [:typeof $raw]) }
     :local records [:deserialize from=json value=$raw options=json.no-string-conversion]
     :if (([:typeof $records] != "array") || ([:len $records] = 0)) do={ :error "Invalid snapshot" }
     :local ids [:toarray ""]
