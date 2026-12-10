@@ -4,12 +4,12 @@
     :if ([:len [/ip address find where address="192.168.250.1/29" and interface="ether1"]] != 1) do={ :error "Unexpected lab address" }
     :if ([:len [/ip route find where dst-address="0.0.0.0/0"]] != 0) do={ :error "Unexpected default route" }
     :if ([:len [/system scheduler find where name="m365-native-integrity-lab" and disabled=no]] != 0) do={ :error "Prior lab scheduler still active" }
-    :local name "m365-native-integrity-lab-v2"
-    :if ([:len [/system scheduler find where name=$name]] != 0) do={ :error "Existing lab scheduler; inspect first" }
+
+    :if ([:len [/system scheduler find where name="m365-native-integrity-lab-v2"]] != 0) do={ :error "Existing lab scheduler; inspect first" }
     /import file-name=native-state-check-lab.rsc
-    /system scheduler add name=$name interval=15s start-date=[/system clock get date] start-time=[/system clock get time] policy=ftp,read,write,test on-event={
-        :local name "m365-native-integrity-lab-v2"
-        :local sid [/system scheduler find where name=$name and comment="M365-NATIVE-SCHEDULER-LAB-V2"]
+    /system scheduler add name="m365-native-integrity-lab-v2" interval=15s start-date=[/system clock get date] start-time=[/system clock get time] policy=ftp,read,write,test on-event={
+
+        :local sid [/system scheduler find where name="m365-native-integrity-lab-v2" and comment="M365-NATIVE-SCHEDULER-LAB-V2"]
         :if ([:len $sid] != 1) do={ :error "Unexpected scheduler ownership" }
         :if ([/system identity get name] != "CHR-LAB") do={
             /system scheduler disable $sid
