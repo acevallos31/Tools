@@ -2,6 +2,12 @@
 # Isolated lab only; scoped temporary forwarding. No global policy changes.
 set -euo pipefail
 cd "$(dirname "$0")"
+case "${1:-}" in
+    "") probe=native-version-probe.rsc; marker='^LIVE API VERSION=' ;;
+    --feed) probe=native-feed-download.rsc; marker='^LIVE FEED COMPLETE ' ;;
+    *) echo "Usage: $0 [--feed]"; exit 2 ;;
+esac
+[[ $# -le 1 ]] || exit 2
 [[ $(hostname -s) == docker02 && $(id -u) == 0 ]] || { echo "Run as root on Docker02"; exit 1; }
 exec 9>/run/lock/m365-native-egress.lock
 flock -n 9 || { echo "Another lab egress test is running"; exit 1; }
@@ -57,8 +63,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-sed "s/__API_IPV4__/$api/g" native-egress-lab.rsc > "$tmp/native-egress-lab.rsc"
-scp -O "$idfile" native-version-probe.rsc "$tmp/native-egress-lab.rsc" admin@192.168.250.1:/
+sed -e "s/__API_IPV4__/$api/g" -e "s/native-version-probe.rsc/$probe/g" native-egress-lab.rsc > "$tmp/native-egress-lab.rsc"
+scp -O "$idfile" "$probe" "$tmp/native-egress-lab.rsc" admin@192.168.250.1:/
 iptables -w -N "$chain"
 owned=1
 iptables -w -A "$chain" -i eth1 -o eth0 -s 192.168.250.1/32 -d "$api/32" -p tcp --dport 443 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
@@ -74,8 +80,8 @@ echo "Temporary forwarding restricted to lab interface and $api:443."
 rc=0
 echo "Starting interactive SSH probe; enter the CHR password when prompted."
 timeout --foreground --kill-after=10s 120s ssh -o ConnectTimeout=5 admin@192.168.250.1 '/import file-name=native-egress-lab.rsc' | tee "$tmp/probe.log" || rc=$?
-if [[ $rc == 0 ]] && ! grep -q '^LIVE API VERSION=' "$tmp/probe.log"; then
-    echo "No successful version result; probe not accepted"
+if [[ $rc == 0 ]] && ! grep -q "$marker" "$tmp/probe.log"; then
+    echo "No successful probe marker; probe not accepted"
     rc=1
 fi
 iptables -w -L "$chain" -nvx
