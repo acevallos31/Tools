@@ -9,8 +9,14 @@ flock -n 9 || { echo "Another lab egress test is running"; exit 1; }
 [[ $(sysctl -n net.ipv6.conf.all.forwarding) == 0 ]] || { echo "Unexpected IPv6 forwarding"; exit 1; }
 ip -4 -o addr show dev eth1 | grep -Fq '192.168.250.2/29' || exit 1
 iptables -w -C FORWARD -j DOCKER-USER
+[[ $(iptables -w -S FORWARD | head -n 1) == "-P FORWARD DROP" ]] || { echo "Unexpected FORWARD policy"; exit 1; }
+[[ $(iptables -w -S DOCKER-USER) == "-N DOCKER-USER" ]] || { echo "DOCKER-USER already has rules; review before proceeding"; exit 1; }
 chain=M365_NATIVE_EGRESS
 tag=M365-NATIVE-EGRESS-LAB
+if iptables -w -t nat -S POSTROUTING | grep -F "$tag" >/dev/null; then
+    echo "Previous tagged NAT rule exists. Inspect before continuing."
+    exit 1
+fi
 if iptables -w -S "$chain" >/dev/null 2>&1; then
     echo "Previous test chain exists. Inspect before continuing."
     exit 1
